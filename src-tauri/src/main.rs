@@ -2,6 +2,7 @@
 
 use pdfer_core::session::{DocInfo, PageRect, Session};
 use pdfer_core::annotate::MarkupKind;
+use pdfer_core::create::PageSize;
 use pdfer_core::{Engine, Rect, SearchHit};
 use std::path::{Path, PathBuf};
 use tauri::ipc::Response;
@@ -65,6 +66,19 @@ fn undo(s: State<Session>, id: u32) -> R<DocInfo> { e(s.undo(id)) }
 #[tauri::command]
 fn redo(s: State<Session>, id: u32) -> R<DocInfo> { e(s.redo(id)) }
 #[tauri::command]
+fn create_blank(s: State<Session>, size: PageSize, count: usize) -> R<DocInfo> {
+    e(s.create_blank(size, count))
+}
+#[tauri::command]
+fn create_from_images(s: State<Session>, paths: Vec<String>, size: Option<PageSize>) -> R<DocInfo> {
+    let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    e(s.create_from_images(&files, size))
+}
+#[tauri::command]
+fn create_from_text(s: State<Session>, path: String, size: PageSize, font_size: f32) -> R<DocInfo> {
+    e(s.create_from_text(Path::new(&path), size, font_size))
+}
+#[tauri::command]
 fn list_fields(s: State<Session>, id: u32) -> R<Vec<pdfer_core::forms::FormField>> {
     e(s.list_fields(id))
 }
@@ -102,7 +116,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_pdf, close_pdf, render_page, search, rotate_page, delete_pages, redact,
             merge_pdf, stamp_signature, save_pdf, list_fields, set_field_text, set_field_checked, reorder_pages,
-            add_markup, add_note, add_ink, add_text, undo, redo
+            add_markup, add_note, add_ink, add_text, undo, redo,
+            create_blank, create_from_images, create_from_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFer");

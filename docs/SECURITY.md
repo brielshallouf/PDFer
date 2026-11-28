@@ -12,3 +12,6 @@ PDFs are a classic malware vector. PDFer's defenses:
 8. **Supply chain.** Pinned dependencies, `cargo audit`/`cargo deny` in CI, pinned PDFium release with checksum verification, code-signed installer.
 
 Known limits today: visual signatures are images, not cryptographic; encryption is not implemented yet.
+
+## Creating PDFs from files
+Image and text inputs are untrusted. Limits: 100 MB per image, 20,000 px per side, 120 megapixels total (checked from the header before decoding), 8 MB of text, 2,000 pages. JPEGs are embedded unmodified; other images are decoded with an allocation cap. Tests cover a decompression-bomb header and non-image files.

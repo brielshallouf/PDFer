@@ -20,6 +20,7 @@ export const icons: Record<string, string> = {
   text: p('<path d="M5 7V5h14v2M12 5v14M9 19h6"/>'),
   undo: p('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
   redo: p('<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
+  image: p('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/>'),
   up: p('<path d="m6 14 6-6 6 6"/>'),
   down: p('<path d="m6 10 6 6 6-6"/>'),
   close: p('<path d="M6 6l12 12M18 6 6 18"/>'),

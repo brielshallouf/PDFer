@@ -7,10 +7,11 @@ description = "PDF engine for PDFer: render, search, organize, fill, redact. No 
 
 [dependencies]
 pdfium-render = { version = "0.9.6", default-features = false, features = ["thread_safe", "image_025", "pdfium_latest"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 lopdf = { version = "0.47", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+crc32fast = "1"

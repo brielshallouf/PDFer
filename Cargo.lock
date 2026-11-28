@@ -2567,6 +2567,7 @@ dependencies = [
 name = "pdfer-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "image",
  "lopdf",
  "pdfium-render",

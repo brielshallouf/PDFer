@@ -249,3 +249,116 @@ fn annotations_markup_note_ink_text_and_undo() {
     let after_new = s.note(id, 0, 10.0, 100.0, "x", [255, 200, 0]).unwrap();
     assert!(!after_new.can_redo);
 }
+
+fn write_png(path: &std::path::Path, w: u32, h: u32, rgb: [u8; 3]) {
+    image::RgbImage::from_pixel(w, h, image::Rgb(rgb)).save(path).unwrap();
+}
+fn write_jpg(path: &std::path::Path, w: u32, h: u32, rgb: [u8; 3]) {
+    image::RgbImage::from_pixel(w, h, image::Rgb(rgb)).save(path).unwrap();
+}
+
+#[test]
+fn create_blank_documents() {
+    use pdfer_core::create::PageSize;
+    use pdfer_core::session::*;
+    let s = Session::new(engine());
+    let d = s.create_blank(PageSize::Letter, 3).unwrap();
+    assert_eq!(d.pages.len(), 3);
+    assert!((d.pages[0].width_pt - 612.0).abs() < 0.5 && (d.pages[0].height_pt - 792.0).abs() < 0.5);
+    // A new document is editable and saveable like any other.
+    s.note(d.id, 0, 50.0, 700.0, "hi", [255, 200, 0]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("new.pdf");
+    s.save(d.id, &out).unwrap();
+    assert!(s.open(&out, None).unwrap().pages.len() == 3);
+    assert!(s.create_blank(PageSize::A4, 0).is_err());
+    assert!(s.create_blank(PageSize::A4, 100_000).is_err());
+}
+
+#[test]
+fn create_from_images_png_and_jpeg() {
+    use pdfer_core::create::PageSize;
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b, c) = (dir.path().join("a.png"), dir.path().join("b.jpg"), dir.path().join("c.png"));
+    write_png(&a, 200, 100, [255, 0, 0]);   // wide, red
+    write_jpg(&b, 100, 200, [0, 0, 255]);   // tall, blue
+    write_png(&c, 50, 50, [0, 200, 0]);
+    let s = Session::new(engine());
+
+    // Match-image mode: page = image size at 96 dpi (px * 0.75 pt).
+    let m = s.create_from_images(&[a.clone(), b.clone(), c.clone()], None).unwrap();
+    assert_eq!(m.pages.len(), 3);
+    assert!((m.pages[0].width_pt - 150.0).abs() < 0.5 && (m.pages[0].height_pt - 75.0).abs() < 0.5);
+    assert!((m.pages[1].width_pt - 75.0).abs() < 0.5 && (m.pages[1].height_pt - 150.0).abs() < 0.5);
+    let red = px(&s.render(m.id, 0, 1.0).unwrap());
+    assert!(count_where(&red, |p| p[0] > 200 && p[1] < 60 && p[2] < 60) > (red.width() * red.height()) as usize * 9 / 10);
+    let blue = px(&s.render(m.id, 1, 1.0).unwrap());
+    assert!(count_where(&blue, |p| p[2] > 200 && p[0] < 60 && p[1] < 60) > (blue.width() * blue.height()) as usize * 9 / 10, "jpeg page");
+
+    // Fit mode on A4: the wide image gets a landscape page, the tall one portrait, with margins.
+    let f = s.create_from_images(&[a, b], Some(PageSize::A4)).unwrap();
+    assert!(f.pages[0].width_pt > f.pages[0].height_pt);
+    assert!(f.pages[1].width_pt < f.pages[1].height_pt);
+    let tall = px(&s.render(f.id, 1, 1.0).unwrap());
+    assert_eq!(tall.get_pixel(5, 5).0[..3], [255, 255, 255], "margin must stay white");
+    assert!(count_where(&tall, |p| p[2] > 200 && p[0] < 60) > 10_000);
+    // The JPEG is embedded without recompression: output stays small.
+    let out = dir.path().join("out.pdf");
+    s.save(f.id, &out).unwrap();
+    assert!(std::fs::metadata(&out).unwrap().len() < 100_000);
+}
+
+#[test]
+fn create_from_images_rejects_bad_input() {
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let junk = dir.path().join("junk.png");
+    std::fs::write(&junk, b"this is not an image").unwrap();
+    let s = Session::new(engine());
+    let e = s.create_from_images(&[junk], None).unwrap_err().to_string();
+    assert!(e.contains("junk.png"), "error should name the file: {e}");
+    assert!(s.create_from_images(&[], None).is_err());
+    assert!(s.create_from_images(&[dir.path().join("missing.png")], None).is_err());
+    // A decompression bomb header (huge dimensions, tiny file) is refused before decoding.
+    let bomb = dir.path().join("bomb.png");
+    {
+        let img = image::GrayImage::from_pixel(1, 1, image::Luma([0]));
+        img.save(&bomb).unwrap();
+        // Patch the IHDR width/height to 60000x60000 and fix up its CRC.
+        let mut b = std::fs::read(&bomb).unwrap();
+        b[16..20].copy_from_slice(&60000u32.to_be_bytes());
+        b[20..24].copy_from_slice(&60000u32.to_be_bytes());
+        let crc = crc32fast::hash(&b[12..29]); // chunk type + data
+        b[29..33].copy_from_slice(&crc.to_be_bytes());
+        std::fs::write(&bomb, b).unwrap();
+    }
+    let e = s.create_from_images(&[bomb], None).unwrap_err().to_string();
+    assert!(e.contains("too large"), "must be refused by the size limit, got: {e}");
+}
+
+#[test]
+fn create_from_text_wraps_and_paginates() {
+    use pdfer_core::create::PageSize;
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("notes.txt");
+    let mut body = String::from("Title line\r\n\r\n");
+    body.push_str(&"word ".repeat(60)); // must wrap
+    body.push_str("\nunicode: caf\u{e9} \u{4e2d}\u{6587}\n");
+    for i in 0..150 { body.push_str(&format!("line number {i}\n")); }
+    std::fs::write(&f, body).unwrap();
+    let s = Session::new(engine());
+    let d = s.create_from_text(&f, PageSize::A4, 11.0).unwrap();
+    assert!(d.pages.len() >= 3, "expected pagination, got {}", d.pages.len());
+    assert_eq!(s.search(d.id, "Title line", true).unwrap()[0].page, 0);
+    // Wrapped text keeps every word and nothing runs past the right margin (595 - 54).
+    assert_eq!(s.search(d.id, "word", true).unwrap().len(), 60);
+    assert!(s.search(d.id, "word", true).unwrap().iter().all(|h| h.right <= 541.5));
+    assert_eq!(s.search(d.id, "caf\u{e9}", true).unwrap().len(), 1);
+    assert_eq!(s.search(d.id, "line number 149", true).unwrap().len(), 1);
+    assert!(s.search(d.id, "line number 149", true).unwrap()[0].page >= 2);
+    let empty = dir.path().join("empty.txt");
+    std::fs::write(&empty, "\n\n  \n").unwrap();
+    assert!(s.create_from_text(&empty, PageSize::A4, 11.0).is_err());
+}

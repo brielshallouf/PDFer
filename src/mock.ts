@@ -1,5 +1,5 @@
 // Dev-only stand-in for the Rust backend so the UI can be developed and tested in a plain browser.
-import type { Api, DocInfo, FormField, Hit, PageInfo, PageRect, Rect, Rgb } from "./api";
+import type { Api, DocInfo, FormField, Hit, PageInfo, PageRect, PageSize, Rect, Rgb } from "./api";
 
 type Mark =
   | { page: number; kind: "redact"; rect: Rect }
@@ -37,11 +37,17 @@ export async function mockApi(): Promise<Api> {
     d.marks = d.marks.flatMap((m) => (map[m.page] == null ? [] : [{ ...m, page: map[m.page]! } as Mark]));
     d.fields = d.fields.flatMap((f) => (map[f.page] == null ? [] : [{ ...f, page: map[f.page]! }]));
   };
+  const dims = (s: PageSize): PageInfo => ({ legal: { width_pt: 612, height_pt: 1008 }, letter: { width_pt: 612, height_pt: 792 }, a4: { width_pt: 595, height_pt: 842 } })[s];
+  const made = (pages: PageInfo[]): DocInfo => { const id = next++; docs.set(id, { pages, fields: [], marks: [] }); hist.set(id, { undo: [], redo: [] }); return info(id); };
   const lines = ["Quarterly report", "The quick brown fox jumps over the lazy dog.", "Confidential: account 4471-2290-88"];
   const css = (c: Rgb, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
   const edit = (id: number, f: (d: MDoc) => void) => { cp(id); f(docs.get(id)!); return info(id); };
 
   return {
+    async pickFiles(kind) { return kind === "image" ? ["C:/Pictures/scan-1.jpg", "C:/Pictures/scan-2.png"] : kind === "text" ? ["C:/Docs/notes.txt"] : ["C:/Documents/Annual report 2026.pdf"]; },
+    async createBlank(size, count) { return made(Array.from({ length: count }, () => dims(size))); },
+    async createFromImages(paths, size) { return made(paths.map((_, i) => (size ? dims(size) : i % 2 ? { width_pt: 300, height_pt: 450 } : { width_pt: 450, height_pt: 300 }))); },
+    async createFromText(_p, size) { return made([dims(size), dims(size)]); },
     pickOpen: async () => ["C:/Documents/Annual report 2026.pdf"],
     pickSave: async (n) => "C:/Documents/" + n,
     async open() { const id = next++; docs.set(id, fresh(6)); hist.set(id, { undo: [], redo: [] }); return info(id); },

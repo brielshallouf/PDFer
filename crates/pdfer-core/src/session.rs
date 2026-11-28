@@ -1,12 +1,13 @@
 //! Open-document registry used by the desktop shell. Documents live here, in Rust;
 //! the UI only holds numeric ids and receives rendered PNGs, never raw PDF structures.
 use crate::annotate::{self, MarkupKind, Rgb};
+use crate::create::{self, PageSize};
 use crate::{forms, organize, redact, render_page_png, page_infos, save_to_file, search_text};
 use crate::{Engine, PageInfo, PdfError, Rect, Result, SearchHit};
 use pdfium_render::prelude::PdfDocument;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -112,6 +113,44 @@ impl Session {
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<DocInfo> {
         let bytes = std::fs::read(path).map_err(|e| PdfError::Engine(e.to_string()))?;
         self.insert(self.engine.open_vec(bytes, password)?)
+    }
+
+    fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>> {
+        let len = std::fs::metadata(path).map_err(|e| PdfError::Engine(e.to_string()))?.len();
+        if len > max {
+            return Err(PdfError::Engine(format!("{} is too large (limit {} MB)", path.display(), max / 1024 / 1024)));
+        }
+        std::fs::read(path).map_err(|e| PdfError::Engine(e.to_string()))
+    }
+
+    /// New untitled document with `count` blank pages.
+    pub fn create_blank(&self, size: PageSize, count: usize) -> Result<DocInfo> {
+        let mut doc = self.engine.new_document()?;
+        create::blank(&mut doc, size, count)?;
+        self.insert(doc)
+    }
+
+    /// New document with one page per image, in the given order.
+    pub fn create_from_images(&self, files: &[PathBuf], size: Option<PageSize>) -> Result<DocInfo> {
+        if files.is_empty() { return Err(PdfError::Engine("no images selected".into())); }
+        let mut doc = self.engine.new_document()?;
+        for f in files {
+            let bytes = Self::read_capped(f, create::MAX_IMAGE_BYTES)?;
+            create::add_image_page(&mut doc, &bytes, size).map_err(|e| match e {
+                PdfError::Image(m) => PdfError::Image(format!("{}: {m}", f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))),
+                other => other,
+            })?;
+        }
+        self.insert(doc)
+    }
+
+    /// New document from a plain-text file (UTF-8; invalid bytes are replaced).
+    pub fn create_from_text(&self, path: &Path, size: PageSize, font_size: f32) -> Result<DocInfo> {
+        let bytes = Self::read_capped(path, create::MAX_TEXT_BYTES)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut doc = self.engine.new_document()?;
+        create::add_text_pages(&mut doc, text.trim_start_matches('\u{feff}'), size, font_size)?;
+        self.insert(doc)
     }
 
     pub fn close(&self, id: u32) {

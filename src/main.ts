@@ -1,4 +1,4 @@
-import { getApi, type Api, type DocInfo, type FormField, type Hit, type MarkupKind, type PageInfo, type PageRect, type Rect, type Rgb } from "./api";
+import { getApi, type Api, type DocInfo, type FormField, type Hit, type MarkupKind, type PageInfo, type PageRect, type PageSize, type Rect, type Rgb } from "./api";
 import { icons } from "./icons";
 
 interface Tab {
@@ -89,6 +89,11 @@ async function openWithPassword(fn: (pw?: string) => Promise<import("./api").Doc
   }
 }
 
+function addTab(info: DocInfo, name: string, path: string, dirty: boolean): Tab {
+  const tab: Tab = { id: info.id, name, path, pages: info.pages, zoom: 1, scroll: 0, dirty, cur: 0, pending: [], hits: [], hitIdx: -1, query: "", fields: [], canUndo: false, canRedo: false };
+  tabs.push(tab); activate(tab, true); void refreshFields(tab, true); return tab;
+}
+
 async function openPaths(paths: string[]) {
   for (const path of paths) {
     const existing = tabs.find((t) => t.path === path);
@@ -96,8 +101,7 @@ async function openPaths(paths: string[]) {
     try {
       const info = await openWithPassword((pw) => api.open(path, pw), baseName(path));
       if (!info) continue;
-      const tab: Tab = { id: info.id, name: baseName(path), path, pages: info.pages, zoom: 1, scroll: 0, dirty: false, cur: 0, pending: [], hits: [], hitIdx: -1, query: "", fields: [], canUndo: false, canRedo: false };
-      tabs.push(tab); activate(tab, true); void refreshFields(tab, true);
+      addTab(info, baseName(path), path, false);
     } catch (e) { toast(`Could not open ${baseName(path)}: ${e}`, true); }
   }
 }
@@ -653,11 +657,84 @@ $("search-input").addEventListener("keydown", (e) => {
 });
 $("search-next").onclick = () => stepHit(1); $("search-prev").onclick = () => stepHit(-1); $("search-close").onclick = () => toggleSearch(false);
 
+/* ---------- creating PDFs ---------- */
+function segmented<T extends string>(opts: { value: T; label: string }[], init: T) {
+  const wrap = el("div", "seg"); let cur = init;
+  const btns = opts.map((o) => { const b = el("button", "", o.label); b.type = "button"; b.onclick = () => { cur = o.value; sync(); }; return b; });
+  const sync = () => btns.forEach((b, i) => b.setAttribute("aria-pressed", String(opts[i].value === cur)));
+  wrap.append(...btns); sync(); return { el: wrap, get value() { return cur; } };
+}
+function field(label: string, control: HTMLElement) {
+  const f = el("div", "field"); f.append(el("label", "", label), control); return f;
+}
+function stack(...kids: HTMLElement[]) {
+  const d = el("div"); d.style.cssText = "display:flex;flex-direction:column;gap:14px"; d.append(...kids); return d;
+}
+const SIZES: { value: PageSize; label: string }[] = [{ value: "a4", label: "A4" }, { value: "letter", label: "Letter" }, { value: "legal", label: "Legal" }];
+const stem = (p: string) => baseName(p).replace(/\.[^.]*$/, "") || "Untitled";
+function untitledName() {
+  let n = 1; const taken = new Set(tabs.map((t) => t.name));
+  for (;;) { const name = n === 1 ? "Untitled.pdf" : `Untitled ${n}.pdf`; if (!taken.has(name)) return name; n++; }
+}
+async function create(label: string, name: string, make: () => Promise<DocInfo>) {
+  try { const info = await make(); addTab(info, name, "", true); }
+  catch (e) { toast(`Could not create the PDF${label ? " from " + label : ""}: ${e}`, true); }
+}
+
+async function newBlank() {
+  const size = segmented(SIZES, "a4"); const count = el("input"); count.type = "number"; count.min = "1"; count.max = "200"; count.value = "1";
+  const r = await modal("New PDF", "A blank document you can annotate, sign and fill.", [{ label: "Cancel", value: "cancel" }, { label: "Create", kind: "primary", value: "ok" }],
+    stack(field("Page size", size.el), field("Pages", count)));
+  if (r !== "ok") return;
+  const n = clamp(Math.round(Number(count.value) || 1), 1, 200);
+  await create("", untitledName(), () => api.createBlank(size.value, n));
+}
+async function newFromImages() {
+  const paths = await api.pickFiles("image", true); if (!paths.length) return;
+  const layout = segmented<PageSize | "match">([{ value: "a4", label: "Fit to A4" }, { value: "letter", label: "Fit to Letter" }, { value: "match", label: "Match image" }], "a4");
+  const r = await modal("Images to PDF", `${paths.length} image${paths.length > 1 ? "s" : ""}, one per page. You can reorder pages afterwards by dragging thumbnails.`,
+    [{ label: "Cancel", value: "cancel" }, { label: "Create PDF", kind: "primary", value: "ok" }], stack(field("Page layout", layout.el)));
+  if (r !== "ok") return;
+  const name = (paths.length === 1 ? stem(paths[0]) : "Images") + ".pdf";
+  await create("images", name, () => api.createFromImages(paths, layout.value === "match" ? null : layout.value));
+}
+async function newFromText() {
+  const [path] = await api.pickFiles("text", false); if (!path) return;
+  const size = segmented(SIZES, "a4");
+  const fs = segmented<"10" | "12" | "14">([{ value: "10", label: "Small" }, { value: "12", label: "Normal" }, { value: "14", label: "Large" }], "12");
+  const r = await modal("Text to PDF", `“${baseName(path)}” will be set in a monospaced font. Characters outside Latin-1 are replaced with “?”.`,
+    [{ label: "Cancel", value: "cancel" }, { label: "Create PDF", kind: "primary", value: "ok" }], stack(field("Page size", size.el), field("Text size", fs.el)));
+  if (r !== "ok") return;
+  await create("the text file", stem(path) + ".pdf", () => api.createFromText(path, size.value, Number(fs.value)));
+}
+
+function showNewMenu() {
+  document.querySelector(".menu")?.remove();
+  const anchor = $("btn-new").getBoundingClientRect(); const menu = el("div", "menu"); menu.setAttribute("role", "menu");
+  menu.style.top = anchor.bottom + 6 + "px"; menu.style.right = window.innerWidth - anchor.right + "px";
+  const items: [string, string, () => void, string?][] = [
+    ["doc", "Blank PDF…", newBlank, "Ctrl+N"], ["image", "Images to PDF…", newFromImages], ["text", "Text file to PDF…", newFromText],
+  ];
+  const close = () => { menu.remove(); document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", onKey, true); };
+  const away = (e: Event) => { if (!menu.contains(e.target as Node) && e.target !== $("btn-new")) close(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  for (const [icon, label, fn, hint] of items) {
+    const b = el("button"); b.setAttribute("role", "menuitem"); b.innerHTML = icons[icon]; b.append(el("span", "", label)); if (hint) b.append(el("kbd", "", hint));
+    b.onclick = () => { close(); fn(); }; menu.append(b);
+  }
+  document.body.append(menu); document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", onKey, true);
+  (menu.querySelector("button") as HTMLElement).focus();
+}
+
 /* ---------- global wiring ---------- */
+function showNewMenuBig() { // from the empty state: reuse the top-bar menu
+  $("btn-new").click();
+}
 async function pickAndOpen() { const p = await api.pickOpen(true); if (p.length) await openPaths(p); }
 document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
   if (mod && k === "o") { e.preventDefault(); pickAndOpen(); }
+  else if (mod && k === "n") { e.preventDefault(); newBlank(); }
   else if (mod && k === "s") { e.preventDefault(); save(); }
   else if (mod && k === "f" && active) { e.preventDefault(); toggleSearch(true); }
   else if (mod && k === "w" && active) { e.preventDefault(); closeTab(active); }
@@ -679,6 +756,8 @@ async function main() {
   $("z-fit").innerHTML = icons.fit; $("search-prev").innerHTML = icons.up; $("search-next").innerHTML = icons.down; $("search-close").innerHTML = icons.close;
   document.querySelector(".drop-icon")!.innerHTML = icons.doc;
   buildTools(); syncChrome(); renderTabs();
+  $("btn-new").innerHTML = icons.plus; $("btn-new").onclick = () => (document.querySelector(".menu") ? document.querySelector(".menu")!.remove() : showNewMenu());
+  $("btn-new-big").onclick = showNewMenuBig;
   $("btn-open").onclick = pickAndOpen; $("btn-open-big").onclick = pickAndOpen;
   $("btn-theme").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   $("z-in").onclick = () => setZoom((active?.zoom ?? 1) * 1.15); $("z-out").onclick = () => setZoom((active?.zoom ?? 1) / 1.15); $("z-fit").onclick = fitWidth;

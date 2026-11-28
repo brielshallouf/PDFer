@@ -155,6 +155,7 @@ pub fn save_to_file(doc: &PdfDocument, path: &Path) -> Result<()> {
 }
 
 pub mod annotate;
+pub mod create;
 pub mod forms;
 pub mod organize;
 pub mod redact;

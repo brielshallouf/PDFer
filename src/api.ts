@@ -12,7 +12,14 @@ export interface FormField extends Rect {
 export type MarkupKind = "highlight" | "underline" | "strikeout";
 export type Rgb = [number, number, number];
 
+export type PageSize = "a4" | "letter" | "legal";
+export type FileKind = "pdf" | "image" | "text";
+
 export interface Api {
+  pickFiles(kind: FileKind, multiple: boolean): Promise<string[]>;
+  createBlank(size: PageSize, count: number): Promise<DocInfo>;
+  createFromImages(paths: string[], size: PageSize | null): Promise<DocInfo>;
+  createFromText(path: string, size: PageSize, fontSize: number): Promise<DocInfo>;
   markup(id: number, page: number, kind: MarkupKind, rect: Rect, color: Rgb): Promise<DocInfo>;
   note(id: number, page: number, x: number, y: number, text: string, color: Rgb): Promise<DocInfo>;
   ink(id: number, page: number, points: [number, number][], color: Rgb, width: number): Promise<DocInfo>;
@@ -43,11 +50,23 @@ async function tauriApi(): Promise<Api> {
   const dialog = await import("@tauri-apps/plugin-dialog");
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   const filters = [{ name: "PDF", extensions: ["pdf"] }];
+  const kindFilters = {
+    pdf: filters,
+    image: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
+    text: [{ name: "Text", extensions: ["txt", "md", "log", "csv", "text"] }],
+  };
   return {
     async pickOpen(multiple) {
       const r = await dialog.open({ multiple, filters });
       return r == null ? [] : Array.isArray(r) ? r : [r];
     },
+    async pickFiles(kind, multiple) {
+      const r = await dialog.open({ multiple, filters: kindFilters[kind] });
+      return r == null ? [] : Array.isArray(r) ? r : [r];
+    },
+    createBlank: (size, count) => invoke("create_blank", { size, count }),
+    createFromImages: (paths, size) => invoke("create_from_images", { paths, size }),
+    createFromText: (path, size, fontSize) => invoke("create_from_text", { path, size, fontSize }),
     pickSave: (defaultPath) => dialog.save({ defaultPath, filters }),
     open: (path, password) => invoke("open_pdf", { path, password }),
     close: (id) => invoke("close_pdf", { id }),

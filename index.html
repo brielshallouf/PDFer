@@ -11,6 +11,7 @@
   <header id="topbar">
     <div class="brand" title="PDFer"><span class="mark"></span></div>
     <div id="tabs" role="tablist"></div>
+    <button class="icon-btn" id="btn-new" title="New PDF (Ctrl+N)" aria-label="New PDF" aria-haspopup="menu"></button>
     <button class="icon-btn" id="btn-open" title="Open (Ctrl+O)" aria-label="Open"></button>
     <button class="icon-btn" id="btn-theme" title="Toggle theme" aria-label="Toggle theme"></button>
   </header>
@@ -22,7 +23,10 @@
         <div class="drop-icon"></div>
         <h1>Open a PDF</h1>
         <p>Drop a file here or press <kbd>Ctrl</kbd> <kbd>O</kbd></p>
-        <button class="primary" id="btn-open-big">Choose file</button>
+        <div class="drop-actions">
+          <button class="primary" id="btn-open-big">Choose file</button>
+          <button class="ghost" id="btn-new-big">New PDF…</button>
+        </div>
         <small>Private by design. Files never leave your computer.</small>
       </div>
     </div>
