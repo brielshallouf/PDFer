@@ -1,11 +1,12 @@
-import { getApi, type Api, type FormField, type Hit, type PageInfo, type PageRect, type Rect } from "./api";
+import { getApi, type Api, type DocInfo, type FormField, type Hit, type MarkupKind, type PageInfo, type PageRect, type Rect, type Rgb } from "./api";
 import { icons } from "./icons";
 
 interface Tab {
   id: number; name: string; path: string; pages: PageInfo[]; zoom: number; scroll: number; dirty: boolean;
-  cur: number; pending: PageRect[]; hits: Hit[]; hitIdx: number; query: string; fields: FormField[];
+  cur: number; pending: PageRect[]; hits: Hit[]; hitIdx: number; query: string; fields: FormField[]; canUndo: boolean; canRedo: boolean;
 }
-type Mode = "select" | "redact" | "sign";
+type Mode = "select" | "redact" | "sign" | "annotate";
+type AnnKind = "highlight" | "underline" | "strikeout" | "note" | "draw" | "text";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
@@ -18,6 +19,13 @@ let api: Api;
 const tabs: Tab[] = [];
 let active: Tab | null = null;
 let mode: Mode = "select";
+const PALETTE: { name: string; rgb: Rgb }[] = [
+  { name: "Yellow", rgb: [255, 214, 10] }, { name: "Green", rgb: [48, 209, 88] }, { name: "Pink", rgb: [255, 107, 157] },
+  { name: "Blue", rgb: [77, 171, 255] }, { name: "Red", rgb: [230, 40, 60] }, { name: "Ink", rgb: [20, 22, 30] },
+];
+const DRAW_W = [1.5, 3, 6], TEXT_S = [11, 14, 20];
+const ann = { kind: "highlight" as AnnKind, color: { highlight: 0, underline: 3, strikeout: 4, note: 0, draw: 4, text: 5 } as Record<AnnKind, number>, draw: 1, text: 1 };
+const rgbCss = (c: Rgb) => `rgb(${c[0]},${c[1]},${c[2]})`;
 let signature: { png: Uint8Array; w: number; h: number } | null = null;
 
 // per-render state
@@ -88,7 +96,7 @@ async function openPaths(paths: string[]) {
     try {
       const info = await openWithPassword((pw) => api.open(path, pw), baseName(path));
       if (!info) continue;
-      const tab: Tab = { id: info.id, name: baseName(path), path, pages: info.pages, zoom: 1, scroll: 0, dirty: false, cur: 0, pending: [], hits: [], hitIdx: -1, query: "", fields: [] };
+      const tab: Tab = { id: info.id, name: baseName(path), path, pages: info.pages, zoom: 1, scroll: 0, dirty: false, cur: 0, pending: [], hits: [], hitIdx: -1, query: "", fields: [], canUndo: false, canRedo: false };
       tabs.push(tab); activate(tab, true); void refreshFields(tab, true);
     } catch (e) { toast(`Could not open ${baseName(path)}: ${e}`, true); }
   }
@@ -120,6 +128,7 @@ function renderTabs() {
 const toolDefs: { id: string; icon: string; label: string; needsDoc: boolean; sep?: boolean }[] = [
   { id: "select", icon: "select", label: "Select", needsDoc: false },
   { id: "search", icon: "search", label: "Search (Ctrl+F)", needsDoc: true },
+  { id: "annotate", icon: "annotate", label: "Annotate", needsDoc: true },
   { id: "redact", icon: "redact", label: "Redact", needsDoc: true },
   { id: "sign", icon: "sign", label: "Sign", needsDoc: true, sep: true },
   { id: "rotate", icon: "rotate", label: "Rotate page", needsDoc: true },
@@ -140,11 +149,13 @@ function syncChrome() {
   $("workspace").dataset.mode = mode;
   $("empty").hidden = has; $("tools").style.display = has ? "flex" : "none";
   $("dock").style.display = has ? "flex" : "none"; $("thumbs").style.display = has ? "" : "none";
-  for (const m of ["select", "redact", "sign"] as Mode[]) $("tool-" + m).classList.toggle("active", mode === m);
+  for (const m of ["select", "redact", "sign", "annotate"] as Mode[]) $("tool-" + m).classList.toggle("active", mode === m);
   $("tool-search").classList.toggle("active", !$("searchbar").hidden);
   if (active) { $("z-label").textContent = Math.round(active.zoom * 100) + "%"; $("page-label").textContent = `${active.cur + 1} / ${active.pages.length}`; }
   const n = active?.pending.length ?? 0;
   $("redact-bar").hidden = !(mode === "redact" && has);
+  $("ann-bar").hidden = !(mode === "annotate" && has); if (mode === "annotate" && has) buildAnnBar();
+  ($("undo") as HTMLButtonElement).disabled = !active?.canUndo; ($("redo") as HTMLButtonElement).disabled = !active?.canRedo;
   $("redact-count").textContent = n ? `${n} area${n > 1 ? "s" : ""} marked` : "Drag on a page to mark content";
   ($("redact-apply") as HTMLButtonElement).disabled = n === 0; ($("redact-clear") as HTMLButtonElement).disabled = n === 0;
   document.title = active ? `${active.name}${active.dirty ? " •" : ""} – PDFer` : "PDFer";
@@ -157,6 +168,7 @@ async function toolAction(id: string) {
   switch (id) {
     case "select": setMode("select"); break;
     case "search": toggleSearch(); break;
+    case "annotate": setMode(mode === "annotate" ? "select" : "annotate"); break;
     case "redact": setMode(mode === "redact" ? "select" : "redact"); break;
     case "sign": await startSign(); break;
     case "rotate": await mutate((t) => api.rotate(t.id, t.cur, 90), true); break;
@@ -175,6 +187,7 @@ async function mutate(fn: (t: Tab) => Promise<import("./api").DocInfo | undefine
   const t = active; if (!t) return;
   try {
     const info = await fn(t); if (!info) return;
+    t.canUndo = info.can_undo; t.canRedo = info.can_redo;
     t.pages = info.pages; t.dirty = true; t.cur = clamp(t.cur, 0, t.pages.length - 1); t.hits = []; t.hitIdx = -1;
     try { t.fields = await api.listFields(t.id); } catch { t.fields = []; }
     buildPages(keepPage ? t.cur : undefined); renderTabs(); syncChrome(); updateSearchCount();
@@ -301,7 +314,9 @@ function pageCoords(ev: PointerEvent, ov: HTMLElement) {
   const r = ov.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top };
 }
 function setOverlayMode(ov: HTMLElement) {
-  ov.classList.toggle("draw", mode === "redact"); ov.classList.toggle("place", mode === "sign");
+  const a = mode === "annotate"; const region = ["highlight", "underline", "strikeout", "draw"].includes(ann.kind);
+  ov.classList.toggle("draw", mode === "redact" || (a && region)); ov.classList.toggle("place", mode === "sign" || (a && !region));
+  ov.dataset.k = a ? ann.kind : "";
 }
 function drawOverlay(i: number) {
   const t = active; if (!t) return; const ov = pageEls[i].querySelector(".ov")!; ov.replaceChildren();
@@ -320,6 +335,7 @@ function attachOverlay(ov: HTMLElement, i: number) {
   ov.addEventListener("pointerdown", (ev) => {
     const t = active; if (!t) return;
     if (mode === "sign" && signature) { placeSignature(i, pageCoords(ev, ov)); return; }
+    if (mode === "annotate") { startAnnotate(ev, ov, i); return; }
     if (mode !== "redact") return;
     start = pageCoords(ev, ov); ov.setPointerCapture(ev.pointerId);
     live = el("div", "rbox live"); ov.append(live); ev.preventDefault();
@@ -339,6 +355,118 @@ function attachOverlay(ov: HTMLElement, i: number) {
     start = null; live = null; drawOverlay(i); syncChrome();
   };
   ov.addEventListener("pointerup", end); ov.addEventListener("pointercancel", () => { start = null; live = null; drawOverlay(i); });
+}
+
+/* ---------- annotations ---------- */
+/** Run an edit that changes one page's content; refreshes only that page. */
+async function annotateOp(i: number, fn: (t: Tab) => Promise<DocInfo>): Promise<boolean> {
+  const t = active; if (!t) return false;
+  try {
+    const info = await fn(t); t.canUndo = info.can_undo; t.canRedo = info.can_redo; t.dirty = true;
+    renderTabs(); syncChrome(); await refreshPage(i); return true;
+  } catch (e) { toast(String(e), true); return false; }
+}
+
+const annKinds: { id: AnnKind; icon: string; label: string }[] = [
+  { id: "highlight", icon: "highlight", label: "Highlight" }, { id: "underline", icon: "underline", label: "Underline" },
+  { id: "strikeout", icon: "strike", label: "Strikethrough" }, { id: "note", icon: "note", label: "Sticky note" },
+  { id: "draw", icon: "draw", label: "Draw" }, { id: "text", icon: "text", label: "Text box" },
+];
+function buildAnnBar() {
+  const bar = $("ann-bar"); bar.replaceChildren();
+  for (const k of annKinds) {
+    const b = el("button", "icon-btn sm" + (ann.kind === k.id ? " active" : "")); b.innerHTML = icons[k.icon]; b.title = k.label; b.setAttribute("aria-label", k.label);
+    b.onclick = () => { ann.kind = k.id; syncChrome(); }; bar.append(b);
+  }
+  bar.append(el("i", "sep"));
+  PALETTE.forEach((c, idx) => {
+    const b = el("button", "swatch"); b.style.background = rgbCss(c.rgb); b.title = c.name; b.setAttribute("aria-label", c.name);
+    b.setAttribute("aria-pressed", String(ann.color[ann.kind] === idx)); b.onclick = () => { ann.color[ann.kind] = idx; syncChrome(); }; bar.append(b);
+  });
+  if (ann.kind === "draw" || ann.kind === "text") {
+    bar.append(el("i", "sep"));
+    const sizes = ann.kind === "draw" ? DRAW_W : TEXT_S; const cur = ann.kind === "draw" ? ann.draw : ann.text;
+    sizes.forEach((v, idx) => {
+      const b = el("button", "sizebtn"); b.setAttribute("aria-pressed", String(cur === idx)); b.title = ann.kind === "draw" ? `${v} pt` : `${v} pt text`;
+      if (ann.kind === "draw") { const d = el("i"); d.style.width = d.style.height = 3 + idx * 3 + "px"; b.append(d); }
+      else { const a = el("b", "", "A"); a.style.fontSize = 10 + idx * 3 + "px"; b.append(a); }
+      b.onclick = () => { if (ann.kind === "draw") ann.draw = idx; else ann.text = idx; syncChrome(); }; bar.append(b);
+    });
+  }
+}
+
+function startAnnotate(ev: PointerEvent, ov: HTMLElement, i: number) {
+  const t = active!; const z = t.zoom, h = t.pages[i].height_pt; const kind = ann.kind; const rgb = PALETTE[ann.color[kind]].rgb;
+  const c0 = pageCoords(ev, ov); ev.preventDefault();
+  if (kind === "note" || kind === "text") { openEditor(i, c0); return; }
+  ov.setPointerCapture(ev.pointerId);
+  const done = (move: (e: PointerEvent) => void, up: (e: PointerEvent) => void) => {
+    const end = (e: PointerEvent) => { ov.removeEventListener("pointermove", move); ov.removeEventListener("pointerup", end); ov.removeEventListener("pointercancel", end); up(e); };
+    ov.addEventListener("pointermove", move); ov.addEventListener("pointerup", end); ov.addEventListener("pointercancel", end);
+  };
+  if (kind === "draw") {
+    const w = DRAW_W[ann.draw]; const pts = [c0];
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "inklive");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    line.setAttribute("fill", "none"); line.setAttribute("stroke", rgbCss(rgb)); line.setAttribute("stroke-width", String(w * z));
+    line.setAttribute("stroke-linecap", "round"); line.setAttribute("stroke-linejoin", "round"); svg.append(line); ov.append(svg);
+    const draw = () => line.setAttribute("points", pts.map((p) => `${p.x},${p.y}`).join(" ")); draw();
+    done((e) => { const c = pageCoords(e, ov); const l = pts[pts.length - 1]; if (Math.hypot(c.x - l.x, c.y - l.y) >= 2) { pts.push(c); draw(); } },
+      async () => {
+        const points = pts.map((p) => [p.x / z, h - p.y / z] as [number, number]);
+        await annotateOp(i, (x) => api.ink(x.id, i, points, rgb, w)); svg.remove();
+      });
+    return;
+  }
+  const live = el("div", "alive"); ov.append(live);
+  live.style.background = kind === "highlight" ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},.4)` : "rgba(120,120,120,.12)";
+  const place = (c: { x: number; y: number }) => {
+    live.style.left = Math.min(c0.x, c.x) + "px"; live.style.top = Math.min(c0.y, c.y) + "px";
+    live.style.width = Math.abs(c.x - c0.x) + "px"; live.style.height = Math.abs(c.y - c0.y) + "px";
+  };
+  done((e) => place(pageCoords(e, ov)), async (e) => {
+    const c = pageCoords(e, ov); live.remove();
+    if (Math.abs(c.x - c0.x) < 4 || Math.abs(c.y - c0.y) < 4) return;
+    const rect: Rect = { left: Math.min(c0.x, c.x) / z, right: Math.max(c0.x, c.x) / z, top: h - Math.min(c0.y, c.y) / z, bottom: h - Math.max(c0.y, c.y) / z };
+    await annotateOp(i, (x) => api.markup(x.id, i, kind as MarkupKind, rect, rgb));
+  });
+}
+
+/** Inline editor for sticky notes and text boxes, anchored where the user clicked. */
+function openEditor(i: number, c: { x: number; y: number }) {
+  const t = active!; const z = t.zoom, h = t.pages[i].height_pt; const note = ann.kind === "note"; const rgb = PALETTE[ann.color[ann.kind]].rgb;
+  const page = pageEls[i]; page.querySelector(".ed")?.remove();
+  const wrap = el("div", "ed " + (note ? "note" : "text")); wrap.style.left = c.x + "px"; wrap.style.top = c.y + "px";
+  const ta = el("textarea"); ta.rows = note ? 3 : 1; ta.spellcheck = false; ta.placeholder = note ? "Write a note…" : "Type here";
+  const size = TEXT_S[ann.text];
+  if (!note) {
+    ta.style.fontSize = size * z + "px"; ta.style.color = rgbCss(rgb); ta.style.lineHeight = "1.2"; ta.style.fontFamily = "Helvetica, Arial, sans-serif";
+    ta.oninput = () => { ta.rows = Math.max(1, ta.value.split("\n").length); ta.style.width = "auto"; ta.cols = Math.max(12, ...ta.value.split("\n").map((l) => l.length + 2)); };
+  }
+  wrap.append(ta); wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
+  let finished = false;
+  const finish = async (commit: boolean) => {
+    if (finished) return; finished = true; const text = ta.value.replace(/\s+$/, ""); wrap.remove();
+    if (!commit || !text.trim()) return;
+    const x = c.x / z, y = h - c.y / z;
+    await annotateOp(i, (tab) => (note ? api.note(tab.id, i, x, y, text, rgb) : api.text(tab.id, i, x, y, text, size, rgb)));
+  };
+  ta.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    else if (e.key === "Enter" && (note ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); finish(true); }
+  });
+  if (note) {
+    const row = el("div", "row"); const cancel = el("button", "ghost", "Cancel"); const add = el("button", "primary", "Add note");
+    cancel.onclick = () => finish(false); add.onclick = () => finish(true); row.append(cancel, add); wrap.append(row);
+  } else ta.addEventListener("blur", () => finish(true));
+  page.append(wrap); setTimeout(() => ta.focus(), 0);
+}
+
+async function doUndo(redo = false) {
+  const t = active; if (!t) return;
+  if (redo ? !t.canRedo : !t.canUndo) return;
+  t.pending = []; await mutate((x) => (redo ? api.redo(x.id) : api.undo(x.id)), true);
 }
 
 /* ---------- form fields ---------- */
@@ -368,7 +496,7 @@ function drawFieldLayer(i: number) {
       inp.value = f.value ?? ""; inp.style.fontSize = multi ? clamp(12 * z, 9, 20) + "px" : fs; inp.spellcheck = false;
       inp.setAttribute("aria-label", label); place(inp, f);
       inp.addEventListener("change", async () => {
-        try { await api.setFieldText(t.id, f.page, f.idx, inp.value); f.value = inp.value; t.dirty = true; renderTabs(); syncChrome(); }
+        try { await api.setFieldText(t.id, f.page, f.idx, inp.value); f.value = inp.value; t.dirty = true; t.canUndo = true; t.canRedo = false; renderTabs(); syncChrome(); }
         catch (e) { toast(`Could not set field: ${e}`, true); inp.value = f.value ?? ""; }
       });
       if (!multi) inp.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") (inp as HTMLInputElement).blur(); });
@@ -379,7 +507,7 @@ function drawFieldLayer(i: number) {
       b.innerHTML = f.checked ? (radio ? "<i></i>" : CHECK) : ""; place(b, f);
       b.onclick = async () => {
         const next = radio ? true : !f.checked; if (radio && f.checked) return;
-        try { await api.setFieldChecked(t.id, f.page, f.idx, next); t.dirty = true; renderTabs(); syncChrome(); await refreshFields(t); }
+        try { await api.setFieldChecked(t.id, f.page, f.idx, next); t.dirty = true; t.canUndo = true; t.canRedo = false; renderTabs(); syncChrome(); await refreshFields(t); }
         catch (e) { toast(`Could not set field: ${e}`, true); }
       };
       layer.append(b);
@@ -455,8 +583,8 @@ async function placeSignature(i: number, c: { x: number; y: number }) {
   const t = active!; if (!signature) return; const z = t.zoom, h = t.pages[i].height_pt;
   const w = 160, hh = (w * signature.h) / signature.w; const cx = c.x / z, cy = h - c.y / z;
   const r: Rect = { left: cx - w / 2, right: cx + w / 2, top: cy + hh / 2, bottom: cy - hh / 2 };
-  try { await api.stamp(t.id, i, signature.png, r); t.dirty = true; renderTabs(); syncChrome(); await refreshPage(i); setMode("select"); }
-  catch (e) { toast(String(e), true); }
+  const png = signature.png;
+  if (await annotateOp(i, (x) => api.stamp(x.id, i, png, r))) setMode("select");
 }
 function trimCanvas(src: HTMLCanvasElement) {
   const g = src.getContext("2d")!; const { width: W, height: H } = src; const d = g.getImageData(0, 0, W, H).data;
@@ -537,6 +665,7 @@ document.addEventListener("keydown", (e) => {
   else if (mod && k === "-") { e.preventDefault(); setZoom((active?.zoom ?? 1) / 1.15); }
   else if (mod && k === "0") { e.preventDefault(); fitWidth(); }
   else if (mod && k === "z" && mode === "redact" && active?.pending.length) { e.preventDefault(); active.pending.pop(); drawAllOverlays(); syncChrome(); }
+  else if (mod && (k === "z" || k === "y") && !(e.target as HTMLElement).matches("input, textarea")) { e.preventDefault(); doUndo(k === "y" || e.shiftKey); }
   else if (e.key === "Escape" && mode !== "select") setMode("select");
   else if (!mod && !(e.target as HTMLElement).matches("input") && active) {
     if (e.key === "PageDown") goToPage(active.cur + 1); else if (e.key === "PageUp") goToPage(active.cur - 1);
@@ -546,6 +675,7 @@ document.addEventListener("keydown", (e) => {
 async function main() {
   try { api = await getApi(); } catch (e) { document.body.textContent = String(e); return; }
   $("btn-open").innerHTML = icons.open; $("btn-theme").innerHTML = icons.sun; $("z-out").innerHTML = icons.minus; $("z-in").innerHTML = icons.plus;
+  $("undo").innerHTML = icons.undo; $("redo").innerHTML = icons.redo; $("undo").onclick = () => doUndo(false); $("redo").onclick = () => doUndo(true);
   $("z-fit").innerHTML = icons.fit; $("search-prev").innerHTML = icons.up; $("search-next").innerHTML = icons.down; $("search-close").innerHTML = icons.close;
   document.querySelector(".drop-icon")!.innerHTML = icons.doc;
   buildTools(); syncChrome(); renderTabs();

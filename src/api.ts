@@ -1,5 +1,5 @@
 export interface PageInfo { width_pt: number; height_pt: number }
-export interface DocInfo { id: number; pages: PageInfo[] }
+export interface DocInfo { id: number; pages: PageInfo[]; can_undo: boolean; can_redo: boolean }
 export interface Rect { left: number; bottom: number; right: number; top: number }
 export interface Hit extends Rect { page: number }
 export interface PageRect extends Rect { page: number }
@@ -9,7 +9,16 @@ export interface FormField extends Rect {
   value: string | null; checked: boolean | null; read_only: boolean;
 }
 
+export type MarkupKind = "highlight" | "underline" | "strikeout";
+export type Rgb = [number, number, number];
+
 export interface Api {
+  markup(id: number, page: number, kind: MarkupKind, rect: Rect, color: Rgb): Promise<DocInfo>;
+  note(id: number, page: number, x: number, y: number, text: string, color: Rgb): Promise<DocInfo>;
+  ink(id: number, page: number, points: [number, number][], color: Rgb, width: number): Promise<DocInfo>;
+  text(id: number, page: number, x: number, y: number, text: string, size: number, color: Rgb): Promise<DocInfo>;
+  undo(id: number): Promise<DocInfo>;
+  redo(id: number): Promise<DocInfo>;
   listFields(id: number): Promise<FormField[]>;
   setFieldText(id: number, page: number, idx: number, value: string): Promise<void>;
   setFieldChecked(id: number, page: number, idx: number, checked: boolean): Promise<void>;
@@ -24,7 +33,7 @@ export interface Api {
   deletePages(id: number, pages: number[]): Promise<DocInfo>;
   redact(id: number, rects: PageRect[]): Promise<DocInfo>;
   merge(id: number, path: string, password?: string): Promise<DocInfo>;
-  stamp(id: number, page: number, png: Uint8Array, rect: Rect): Promise<void>;
+  stamp(id: number, page: number, png: Uint8Array, rect: Rect): Promise<DocInfo>;
   save(id: number, path: string): Promise<void>;
   onDrop(cb: (paths: string[]) => void, hover: (over: boolean) => void): void;
 }
@@ -53,6 +62,12 @@ async function tauriApi(): Promise<Api> {
     merge: (id, path, password) => invoke("merge_pdf", { id, path, password }),
     stamp: (id, page, png, rect) => invoke("stamp_signature", { id, page, png: Array.from(png), rect }),
     save: (id, path) => invoke("save_pdf", { id, path }),
+    markup: (id, page, kind, rect, color) => invoke("add_markup", { id, page, kind, rect, color }),
+    note: (id, page, x, y, text, color) => invoke("add_note", { id, page, x, y, text, color }),
+    ink: (id, page, points, color, width) => invoke("add_ink", { id, page, points, color, width }),
+    text: (id, page, x, y, text, size, color) => invoke("add_text", { id, page, x, y, text, size, color }),
+    undo: (id) => invoke("undo", { id }),
+    redo: (id) => invoke("redo", { id }),
     listFields: (id) => invoke("list_fields", { id }),
     setFieldText: (id, page, idx, value) => invoke("set_field_text", { id, page, idx, value }),
     setFieldChecked: (id, page, idx, checked) => invoke("set_field_checked", { id, page, idx, checked }),

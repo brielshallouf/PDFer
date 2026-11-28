@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use pdfer_core::session::{DocInfo, PageRect, Session};
+use pdfer_core::annotate::MarkupKind;
 use pdfer_core::{Engine, Rect, SearchHit};
 use std::path::{Path, PathBuf};
 use tauri::ipc::Response;
@@ -40,9 +41,29 @@ fn merge_pdf(s: State<Session>, id: u32, path: String, password: Option<String>)
     e(s.merge(id, Path::new(&path), password.as_deref()))
 }
 #[tauri::command]
-fn stamp_signature(s: State<Session>, id: u32, page: usize, png: Vec<u8>, rect: Rect) -> R<()> {
+fn stamp_signature(s: State<Session>, id: u32, page: usize, png: Vec<u8>, rect: Rect) -> R<DocInfo> {
     e(s.stamp(id, page, &png, rect))
 }
+#[tauri::command]
+fn add_markup(s: State<Session>, id: u32, page: usize, kind: MarkupKind, rect: Rect, color: [u8; 3]) -> R<DocInfo> {
+    e(s.markup(id, page, kind, rect, color))
+}
+#[tauri::command]
+fn add_note(s: State<Session>, id: u32, page: usize, x: f32, y: f32, text: String, color: [u8; 3]) -> R<DocInfo> {
+    e(s.note(id, page, x, y, &text, color))
+}
+#[tauri::command]
+fn add_ink(s: State<Session>, id: u32, page: usize, points: Vec<(f32, f32)>, color: [u8; 3], width: f32) -> R<DocInfo> {
+    e(s.ink(id, page, &points, color, width))
+}
+#[tauri::command]
+fn add_text(s: State<Session>, id: u32, page: usize, x: f32, y: f32, text: String, size: f32, color: [u8; 3]) -> R<DocInfo> {
+    e(s.text_box(id, page, x, y, &text, size, color))
+}
+#[tauri::command]
+fn undo(s: State<Session>, id: u32) -> R<DocInfo> { e(s.undo(id)) }
+#[tauri::command]
+fn redo(s: State<Session>, id: u32) -> R<DocInfo> { e(s.redo(id)) }
 #[tauri::command]
 fn list_fields(s: State<Session>, id: u32) -> R<Vec<pdfer_core::forms::FormField>> {
     e(s.list_fields(id))
@@ -80,7 +101,8 @@ fn main() {
         .manage(Session::new(engine))
         .invoke_handler(tauri::generate_handler![
             open_pdf, close_pdf, render_page, search, rotate_page, delete_pages, redact,
-            merge_pdf, stamp_signature, save_pdf, list_fields, set_field_text, set_field_checked, reorder_pages
+            merge_pdf, stamp_signature, save_pdf, list_fields, set_field_text, set_field_checked, reorder_pages,
+            add_markup, add_note, add_ink, add_text, undo, redo
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFer");

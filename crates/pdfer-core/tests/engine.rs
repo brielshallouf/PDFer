@@ -169,3 +169,83 @@ fn reorder_changes_order() {
     assert_eq!(s.search(id, "AAA", true).unwrap()[0].page, 1);
     assert_eq!(s.search(id, "BBB", true).unwrap()[0].page, 2);
 }
+
+fn px(png: &[u8]) -> image::RgbaImage { image::load_from_memory(png).unwrap().to_rgba8() }
+fn count_where(img: &image::RgbaImage, f: impl Fn(&[u8; 4]) -> bool) -> usize {
+    img.pixels().filter(|p| f(&p.0)).count()
+}
+
+#[test]
+fn annotations_markup_note_ink_text_and_undo() {
+    use pdfer_core::annotate::MarkupKind;
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.pdf");
+    sample(engine(), &["Secret 12345"]).save_to_file(&src).unwrap();
+    let s = Session::new(engine());
+    let id = s.open(&src, None).unwrap().id;
+    let base = px(&s.render(id, 0, 1.0).unwrap());
+    // A 45%-opacity yellow over white is about (255, 246, 140).
+    let yellow = |p: &[u8; 4]| p[0] > 200 && p[1] > 200 && p[2] < 180;
+    assert_eq!(count_where(&base, yellow), 0);
+
+    // Highlight: drag a rough rectangle around the word; it must snap to the text line.
+    let hit = s.search(id, "Secret", true).unwrap()[0].clone();
+    let area = Rect { left: hit.left + 1.0, right: hit.right - 1.0, bottom: hit.bottom + 2.0, top: hit.top - 2.0 };
+    let info = s.markup(id, 0, MarkupKind::Highlight, area, [255, 235, 0]).unwrap();
+    assert!(info.can_undo && !info.can_redo);
+    let hl = px(&s.render(id, 0, 1.0).unwrap());
+    assert!(count_where(&hl, yellow) > 300, "highlight not rendered");
+
+    // Underline + strikeout + note exist as real annotations after a save/reload.
+    s.markup(id, 0, MarkupKind::Underline, area, [0, 120, 255]).unwrap();
+    s.markup(id, 0, MarkupKind::Strikeout, area, [255, 0, 0]).unwrap();
+    let pre = px(&s.render(id, 0, 1.0).unwrap());
+    s.note(id, 0, 300.0, 600.0, "Check this figure", [255, 200, 0]).unwrap();
+    // The note shows up as a visible icon in the 20x20 pt box under its top-left corner.
+    let post = px(&s.render(id, 0, 1.0).unwrap());
+    let region = |img: &image::RgbaImage| (300..320u32).flat_map(|x| (242..262u32).map(move |y| (x, y)))
+        .filter(|&(x, y)| img.get_pixel(x, y).0[2] < 200).count();
+    assert!(region(&post) > region(&pre) + 40, "note icon not rendered: {} vs {}", region(&post), region(&pre));
+    let out = dir.path().join("out.pdf");
+    s.save(id, &out).unwrap();
+    {
+        let e = engine();
+        let d = e.open_file(&out, None).unwrap();
+        let page = d.pages().get(0).unwrap();
+        let types: Vec<_> = page.annotations().iter().map(|a| a.annotation_type()).collect();
+        assert!(types.contains(&PdfPageAnnotationType::Highlight), "{types:?}");
+        assert!(types.contains(&PdfPageAnnotationType::Underline), "{types:?}");
+        assert!(types.contains(&PdfPageAnnotationType::Strikeout), "{types:?}");
+        let note = page.annotations().iter().find(|a| a.annotation_type() == PdfPageAnnotationType::Text).expect("note");
+        assert_eq!(note.contents().as_deref(), Some("Check this figure"));
+    }
+
+    // Ink: a thick red stroke leaves red pixels on the right place.
+    let red = |p: &[u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let before = count_where(&px(&s.render(id, 0, 1.0).unwrap()), red);
+    s.ink(id, 0, &[(100.0, 300.0), (200.0, 320.0), (300.0, 300.0)], [230, 20, 20], 4.0).unwrap();
+    let after = px(&s.render(id, 0, 1.0).unwrap());
+    assert!(count_where(&after, red) > before + 300);
+    // A tap (single point) must not error.
+    s.ink(id, 0, &[(50.0, 50.0)], [0, 0, 0], 3.0).unwrap();
+    assert!(s.ink(id, 0, &[], [0, 0, 0], 3.0).is_err());
+
+    // Text box is real, searchable text.
+    s.text_box(id, 0, 72.0, 500.0, "Review by Friday\nthen send", 14.0, [0, 0, 0]).unwrap();
+    assert_eq!(s.search(id, "Review by Friday", true).unwrap().len(), 1);
+    assert_eq!(s.search(id, "then send", true).unwrap().len(), 1);
+
+    // Undo walks back through every edit; redo returns.
+    let mut n = 0;
+    while s.undo(id).is_ok() { n += 1; assert!(n < 50); }
+    assert_eq!(n, 7);
+    assert_eq!(count_where(&px(&s.render(id, 0, 1.0).unwrap()), yellow), 0);
+    assert!(s.search(id, "Review by Friday", true).unwrap().is_empty());
+    let r = s.redo(id).unwrap();
+    assert!(r.can_undo && r.can_redo);
+    assert!(count_where(&px(&s.render(id, 0, 1.0).unwrap()), yellow) > 300);
+    // A new edit clears the redo stack.
+    let after_new = s.note(id, 0, 10.0, 100.0, "x", [255, 200, 0]).unwrap();
+    assert!(!after_new.can_redo);
+}

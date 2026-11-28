@@ -1,5 +1,6 @@
 //! Open-document registry used by the desktop shell. Documents live here, in Rust;
 //! the UI only holds numeric ids and receives rendered PNGs, never raw PDF structures.
+use crate::annotate::{self, MarkupKind, Rgb};
 use crate::{forms, organize, redact, render_page_png, page_infos, save_to_file, search_text};
 use crate::{Engine, PageInfo, PdfError, Rect, Result, SearchHit};
 use pdfium_render::prelude::PdfDocument;
@@ -13,6 +14,30 @@ use std::sync::Mutex;
 pub struct DocInfo {
     pub id: u32,
     pub pages: Vec<PageInfo>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Default)]
+struct History {
+    undo: Vec<Vec<u8>>,
+    redo: Vec<Vec<u8>>,
+}
+
+const MAX_UNDO: usize = 20;
+
+struct Checkpoint<'a> { s: &'a Session, id: u32, armed: bool }
+impl Checkpoint<'_> {
+    fn keep(mut self) { self.armed = false; }
+}
+impl Drop for Checkpoint<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(mut h) = self.s.history.lock() {
+                if let Some(e) = h.get_mut(&self.id) { e.undo.pop(); }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -25,12 +50,13 @@ pub struct PageRect {
 pub struct Session {
     engine: &'static Engine,
     docs: Mutex<HashMap<u32, PdfDocument<'static>>>,
+    history: Mutex<HashMap<u32, History>>,
     next: AtomicU32,
 }
 
 impl Session {
     pub fn new(engine: &'static Engine) -> Self {
-        Self { engine, docs: Mutex::new(HashMap::new()), next: AtomicU32::new(1) }
+        Self { engine, docs: Mutex::new(HashMap::new()), history: Mutex::new(HashMap::new()), next: AtomicU32::new(1) }
     }
 
     fn with<T>(&self, id: u32, f: impl FnOnce(&mut PdfDocument<'static>) -> Result<T>) -> Result<T> {
@@ -43,11 +69,44 @@ impl Session {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let pages = page_infos(&doc);
         self.docs.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?.insert(id, doc);
-        Ok(DocInfo { id, pages })
+        Ok(DocInfo { id, pages, can_undo: false, can_redo: false })
     }
 
+    /// Remember the current state so the next edit can be undone. The returned guard throws the
+    /// checkpoint away again unless `keep()` is called, so a failed edit leaves no empty undo step.
+    fn checkpoint(&self, id: u32) -> Result<Checkpoint<'_>> {
+        let bytes = self.with(id, |d| Ok(d.save_to_bytes()?))?;
+        let mut h = self.history.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?;
+        let e = h.entry(id).or_default();
+        e.undo.push(bytes);
+        if e.undo.len() > MAX_UNDO { e.undo.remove(0); }
+        e.redo.clear();
+        Ok(Checkpoint { s: self, id, armed: true })
+    }
+
+    fn swap_state(&self, id: u32, undo: bool) -> Result<DocInfo> {
+        let current = self.with(id, |d| Ok(d.save_to_bytes()?))?;
+        let target = {
+            let mut h = self.history.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?;
+            let e = h.entry(id).or_default();
+            let (from, to) = if undo { (&mut e.undo, &mut e.redo) } else { (&mut e.redo, &mut e.undo) };
+            let t = from.pop().ok_or_else(|| PdfError::Engine("nothing to undo".into()))?;
+            to.push(current);
+            t
+        };
+        let doc = self.engine.open_vec(target, None)?;
+        self.docs.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?.insert(id, doc);
+        self.info(id)
+    }
+
+    pub fn undo(&self, id: u32) -> Result<DocInfo> { self.swap_state(id, true) }
+    pub fn redo(&self, id: u32) -> Result<DocInfo> { self.swap_state(id, false) }
+
     fn info(&self, id: u32) -> Result<DocInfo> {
-        self.with(id, |d| Ok(DocInfo { id, pages: page_infos(d) }))
+        let pages = self.with(id, |d| Ok(page_infos(d)))?;
+        let h = self.history.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?;
+        let (can_undo, can_redo) = h.get(&id).map_or((false, false), |e| (!e.undo.is_empty(), !e.redo.is_empty()));
+        Ok(DocInfo { id, pages, can_undo, can_redo })
     }
 
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<DocInfo> {
@@ -57,6 +116,7 @@ impl Session {
 
     pub fn close(&self, id: u32) {
         if let Ok(mut g) = self.docs.lock() { g.remove(&id); }
+        if let Ok(mut h) = self.history.lock() { h.remove(&id); }
     }
 
     pub fn render(&self, id: u32, page: usize, scale: f32) -> Result<Vec<u8>> {
@@ -68,22 +128,27 @@ impl Session {
     }
 
     pub fn rotate(&self, id: u32, page: usize, degrees: u32) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
         self.with(id, |d| organize::rotate_page(d, page, degrees))?;
+        cp.keep();
         self.info(id)
     }
 
     pub fn delete_pages(&self, id: u32, pages: &[usize]) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
         self.with(id, |d| {
             if pages.len() >= d.pages().len() as usize {
                 return Err(PdfError::Engine("cannot delete every page".into()));
             }
             organize::delete_pages(d, pages)
         })?;
+        cp.keep();
         self.info(id)
     }
 
     /// Permanently redact; replaces the document's content with the flattened result.
     pub fn redact(&self, id: u32, rects: &[PageRect]) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
         let mut grouped: Vec<(usize, Vec<Rect>)> = Vec::new();
         for r in rects {
             match grouped.iter_mut().find(|(p, _)| *p == r.page) {
@@ -94,20 +159,54 @@ impl Session {
         let mut out = self.engine.new_document()?;
         self.with(id, |d| redact::redact(&mut out, d, &grouped))?;
         self.docs.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?.insert(id, out);
+        cp.keep();
         self.info(id)
     }
 
     pub fn merge(&self, id: u32, other: &Path, password: Option<&str>) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
         let bytes = std::fs::read(other).map_err(|e| PdfError::Engine(e.to_string()))?;
         let src = self.engine.open_vec(bytes, password)?;
         self.with(id, |d| organize::merge_into(d, &src))?;
+        cp.keep();
         self.info(id)
     }
 
-    pub fn stamp(&self, id: u32, page: usize, png: &[u8], r: Rect) -> Result<()> {
+    pub fn stamp(&self, id: u32, page: usize, png: &[u8], r: Rect) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
         self.with(id, |d| {
             forms::stamp_image(d, page, png, r.left, r.bottom, r.right - r.left, r.top - r.bottom)
-        })
+        })?;
+        cp.keep();
+        self.info(id)
+    }
+
+    pub fn markup(&self, id: u32, page: usize, kind: MarkupKind, area: Rect, color: Rgb) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| annotate::add_markup(d, page, kind, &area, color))?;
+        cp.keep();
+        self.info(id)
+    }
+
+    pub fn note(&self, id: u32, page: usize, x: f32, y: f32, text: &str, color: Rgb) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| annotate::add_note(d, page, x, y, text, color))?;
+        cp.keep();
+        self.info(id)
+    }
+
+    pub fn ink(&self, id: u32, page: usize, points: &[(f32, f32)], color: Rgb, width: f32) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| annotate::add_ink(d, page, points, color, width))?;
+        cp.keep();
+        self.info(id)
+    }
+
+    pub fn text_box(&self, id: u32, page: usize, x: f32, y: f32, text: &str, size: f32, color: Rgb) -> Result<DocInfo> {
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| annotate::add_text(d, page, x, y, text, size, color))?;
+        cp.keep();
+        self.info(id)
     }
 
     pub fn list_fields(&self, id: u32) -> Result<Vec<forms::FormField>> {
@@ -115,11 +214,17 @@ impl Session {
     }
 
     pub fn set_text(&self, id: u32, page: usize, idx: usize, value: &str) -> Result<()> {
-        self.with(id, |d| forms::set_text(d, page, idx, value))
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| forms::set_text(d, page, idx, value))?;
+        cp.keep();
+        Ok(())
     }
 
     pub fn set_checked(&self, id: u32, page: usize, idx: usize, checked: bool) -> Result<()> {
-        self.with(id, |d| forms::set_checked(d, page, idx, checked))
+        let cp = self.checkpoint(id)?;
+        self.with(id, |d| forms::set_checked(d, page, idx, checked))?;
+        cp.keep();
+        Ok(())
     }
 
     /// New page order: `order[k]` is the old index of the page that ends up at position k.
@@ -130,9 +235,11 @@ impl Session {
         if order.len() != n || order.iter().any(|&i| i >= n || std::mem::replace(&mut seen[i], true)) {
             return Err(PdfError::Engine("invalid page order".into()));
         }
+        let cp = self.checkpoint(id)?;
         let bytes = self.with(id, |d| Ok(d.save_to_bytes()?))?;
         let out = self.engine.open_vec(organize::reorder_bytes(&bytes, order)?, None)?;
         self.docs.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?.insert(id, out);
+        cp.keep();
         self.info(id)
     }
 

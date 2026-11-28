@@ -154,6 +154,7 @@ pub fn save_to_file(doc: &PdfDocument, path: &Path) -> Result<()> {
     std::fs::rename(&tmp, path).map_err(|e| PdfError::Engine(e.to_string()))
 }
 
+pub mod annotate;
 pub mod forms;
 pub mod organize;
 pub mod redact;

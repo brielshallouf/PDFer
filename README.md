@@ -17,7 +17,9 @@ A safe, private, all-in-one PDF app for Windows: a trustworthy alternative to Ad
 | Fill forms: text, checkbox, radio (combo/list shown read-only) | done, tested | done |
 | Drag-to-reorder pages | done, tested | done |
 | Split / extract pages | engine done | todo |
-| Annotations (highlight, notes, draw) | todo | todo |
+| Annotations: highlight, underline, strikethrough, sticky note | done, tested | done |
+| Annotations: freehand draw, text box (baked into page content) | done, tested | done |
+| Undo / redo (all edits, 20 steps) | done, tested | done |
 | Password encrypt, metadata scrub | todo | todo |
 | Cryptographic (PAdES) signatures | todo | todo |
 

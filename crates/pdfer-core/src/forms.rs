@@ -56,7 +56,7 @@ fn with_field<T>(
 ) -> Result<T> {
     let p = doc.pages().get(i32::try_from(page).map_err(|_| PdfError::PageRange(page))?)
         .map_err(|_| PdfError::PageRange(page))?;
-    let mut annots = p.annotations();
+    let annots = p.annotations();
     let mut ann = annots.get(idx).map_err(|_| PdfError::Engine("no such form field".into()))?;
     let field = ann.as_form_field_mut().ok_or_else(|| PdfError::Engine("not a form field".into()))?;
     f(field)
