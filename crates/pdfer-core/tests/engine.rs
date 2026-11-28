@@ -107,3 +107,65 @@ fn session_lifecycle() {
     s.close(info.id);
     assert!(s.render(info.id, 0, 1.0).is_err());
 }
+
+const FORM_PDF: &str = "%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[5 0 R 6 0 R]/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv 4 0 R>>>>/NeedAppearances true>>>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R 7 0 R]/Count 2>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Annots[5 0 R 6 0 R]/Resources<</Font<</Helv 4 0 R>>>>>>endobj
+4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+5 0 obj<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[50 200 250 230]/F 4/P 3 0 R/DA(/Helv 12 Tf 0 g)/V()>>endobj
+6 0 obj<</Type/Annot/Subtype/Widget/FT/Btn/T(agree)/Rect[50 150 70 170]/F 4/P 3 0 R/V/Off/AS/Off/MK<</CA(4)>>/DA(/ZaDb 0 Tf 0 g)>>endobj
+7 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>endobj
+trailer<</Root 1 0 R/Size 8>>
+%%EOF
+";
+
+#[test]
+fn forms_fill_and_reorder() {
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("form.pdf");
+    std::fs::write(&src, FORM_PDF).unwrap();
+    let s = Session::new(engine());
+    let info = s.open(&src, None).unwrap();
+    assert_eq!(info.pages.len(), 2);
+    let fields = s.list_fields(info.id).unwrap();
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    let name = fields.iter().find(|f| f.name == "name").unwrap().clone();
+    let agree = fields.iter().find(|f| f.name == "agree").unwrap().clone();
+    assert_eq!(name.kind, "text");
+    assert_eq!(agree.kind, "checkbox");
+    assert!(name.right - name.left > 100.0);
+    s.set_text(info.id, name.page, name.idx, "Ada Lovelace").unwrap();
+    s.set_checked(info.id, agree.page, agree.idx, true).unwrap();
+    // Round trip through saved bytes.
+    let out = dir.path().join("filled.pdf");
+    s.save(info.id, &out).unwrap();
+    let s2 = Session::new(engine());
+    let d2 = s2.open(&out, None).unwrap();
+    let f2 = s2.list_fields(d2.id).unwrap();
+    assert_eq!(f2.iter().find(|f| f.name == "name").unwrap().value.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(f2.iter().find(|f| f.name == "agree").unwrap().checked, Some(true));
+    // Reordering must not lose the form fields.
+    let r = s.reorder(info.id, &[1, 0]).unwrap();
+    assert_eq!(r.pages.len(), 2);
+    let f3 = s.list_fields(info.id).unwrap();
+    assert_eq!(f3.len(), 2, "fields lost after reorder: {f3:?}");
+    assert_eq!(f3[0].page, 1);
+    assert!(s.reorder(info.id, &[0, 0]).is_err());
+    assert!(s.reorder(info.id, &[0]).is_err());
+}
+
+#[test]
+fn reorder_changes_order() {
+    use pdfer_core::session::*;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.pdf");
+    sample(engine(), &["AAA", "BBB", "CCC"]).save_to_file(&src).unwrap();
+    let s = Session::new(engine());
+    let id = s.open(&src, None).unwrap().id;
+    s.reorder(id, &[2, 0, 1]).unwrap();
+    assert_eq!(s.search(id, "CCC", true).unwrap()[0].page, 0);
+    assert_eq!(s.search(id, "AAA", true).unwrap()[0].page, 1);
+    assert_eq!(s.search(id, "BBB", true).unwrap()[0].page, 2);
+}

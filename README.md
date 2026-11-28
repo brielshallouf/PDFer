@@ -14,8 +14,9 @@ A safe, private, all-in-one PDF app for Windows: a trustworthy alternative to Ad
 | Permanent redaction (rasterizing) | done, tested | done |
 | Sign: draw/type signature, place as image | done | done |
 | Open password-protected PDFs | done | done |
-| Fill form fields | engine done | todo |
-| Drag-to-reorder pages, split/extract | engine done | todo |
+| Fill forms: text, checkbox, radio (combo/list shown read-only) | done, tested | done |
+| Drag-to-reorder pages | done, tested | done |
+| Split / extract pages | engine done | todo |
 | Annotations (highlight, notes, draw) | todo | todo |
 | Password encrypt, metadata scrub | todo | todo |
 | Cryptographic (PAdES) signatures | todo | todo |

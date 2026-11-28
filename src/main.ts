@@ -1,9 +1,9 @@
-import { getApi, type Api, type Hit, type PageInfo, type PageRect, type Rect } from "./api";
+import { getApi, type Api, type FormField, type Hit, type PageInfo, type PageRect, type Rect } from "./api";
 import { icons } from "./icons";
 
 interface Tab {
   id: number; name: string; path: string; pages: PageInfo[]; zoom: number; scroll: number; dirty: boolean;
-  cur: number; pending: PageRect[]; hits: Hit[]; hitIdx: number; query: string;
+  cur: number; pending: PageRect[]; hits: Hit[]; hitIdx: number; query: string; fields: FormField[];
 }
 type Mode = "select" | "redact" | "sign";
 
@@ -88,8 +88,8 @@ async function openPaths(paths: string[]) {
     try {
       const info = await openWithPassword((pw) => api.open(path, pw), baseName(path));
       if (!info) continue;
-      const tab: Tab = { id: info.id, name: baseName(path), path, pages: info.pages, zoom: 1, scroll: 0, dirty: false, cur: 0, pending: [], hits: [], hitIdx: -1, query: "" };
-      tabs.push(tab); activate(tab, true);
+      const tab: Tab = { id: info.id, name: baseName(path), path, pages: info.pages, zoom: 1, scroll: 0, dirty: false, cur: 0, pending: [], hits: [], hitIdx: -1, query: "", fields: [] };
+      tabs.push(tab); activate(tab, true); void refreshFields(tab, true);
     } catch (e) { toast(`Could not open ${baseName(path)}: ${e}`, true); }
   }
 }
@@ -137,6 +137,7 @@ function buildTools() {
 }
 function syncChrome() {
   const has = !!active;
+  $("workspace").dataset.mode = mode;
   $("empty").hidden = has; $("tools").style.display = has ? "flex" : "none";
   $("dock").style.display = has ? "flex" : "none"; $("thumbs").style.display = has ? "" : "none";
   for (const m of ["select", "redact", "sign"] as Mode[]) $("tool-" + m).classList.toggle("active", mode === m);
@@ -175,6 +176,7 @@ async function mutate(fn: (t: Tab) => Promise<import("./api").DocInfo | undefine
   try {
     const info = await fn(t); if (!info) return;
     t.pages = info.pages; t.dirty = true; t.cur = clamp(t.cur, 0, t.pages.length - 1); t.hits = []; t.hitIdx = -1;
+    try { t.fields = await api.listFields(t.id); } catch { t.fields = []; }
     buildPages(keepPage ? t.cur : undefined); renderTabs(); syncChrome(); updateSearchCount();
   } catch (e) { toast(String(e), true); }
 }
@@ -221,10 +223,12 @@ function buildPages(scrollToPage?: number, scrollTop?: number) {
     const d = el("div", "page"); d.dataset.i = String(i); d.style.width = p.width_pt * t.zoom + "px"; d.style.height = p.height_pt * t.zoom + "px";
     d.setAttribute("aria-label", `Page ${i + 1}`);
     const ov = el("div", "ov"); d.append(ov); setOverlayMode(ov); attachOverlay(ov, i);
-    host.append(d); pageEls.push(d); pageObs!.observe(d); drawOverlay(i);
+    d.append(el("div", "fl"));
+    host.append(d); pageEls.push(d); pageObs!.observe(d); drawOverlay(i); drawFieldLayer(i);
     const tb = el("div", "thumb" + (i === t.cur ? " cur" : "")); tb.dataset.i = String(i);
     const box = el("div", "tbox"); box.style.aspectRatio = `${p.width_pt} / ${p.height_pt}`; tb.append(box, el("span", "", String(i + 1)));
-    tb.onclick = () => goToPage(i); th.append(tb); thumbEls.push(tb); thumbObs!.observe(tb);
+    tb.onclick = () => { if (!suppressClick) goToPage(i); }; tb.onpointerdown = (ev) => startThumbDrag(ev, i);
+    th.append(tb); thumbEls.push(tb); thumbObs!.observe(tb);
   });
   if (scrollTop !== undefined) viewer.scrollTop = scrollTop;
   else if (scrollToPage !== undefined) requestAnimationFrame(() => goToPage(scrollToPage, false));
@@ -253,7 +257,7 @@ async function loadThumb(i: number, g: number) {
   const p = t.pages[i]; const scale = (108 / p.width_pt) * dpr();
   try {
     const blob = await api.render(t.id, i, scale); if (g !== gen) return;
-    const img = new Image(); img.alt = ""; img.src = URL.createObjectURL(blob); img.onload = () => URL.revokeObjectURL(img.src);
+    const img = new Image(); img.alt = ""; img.draggable = false; img.src = URL.createObjectURL(blob); img.onload = () => URL.revokeObjectURL(img.src);
     thumbEls[i].querySelector(".tbox")!.replaceChildren(img);
   } catch { /* thumbnails are best-effort */ }
 }
@@ -261,7 +265,7 @@ async function refreshPage(i: number) {
   unloadPage(i); await loadPage(i, gen);
   const t = active; if (!t) return;
   const p = t.pages[i]; const blob = await api.render(t.id, i, (108 / p.width_pt) * dpr());
-  const img = new Image(); img.src = URL.createObjectURL(blob); thumbEls[i]?.querySelector(".tbox")?.replaceChildren(img);
+  const img = new Image(); img.draggable = false; img.src = URL.createObjectURL(blob); thumbEls[i]?.querySelector(".tbox")?.replaceChildren(img);
 }
 
 function goToPage(i: number, smooth = true) {
@@ -337,9 +341,105 @@ function attachOverlay(ov: HTMLElement, i: number) {
   ov.addEventListener("pointerup", end); ov.addEventListener("pointercancel", () => { start = null; live = null; drawOverlay(i); });
 }
 
+/* ---------- form fields ---------- */
+async function refreshFields(t: Tab, announce = false) {
+  try { t.fields = await api.listFields(t.id); } catch { t.fields = []; }
+  if (active === t) pageEls.forEach((_, i) => drawFieldLayer(i));
+  const fillable = t.fields.filter((f) => !f.read_only).length;
+  if (announce && fillable && active === t) toast(`Fillable form · ${fillable} field${fillable > 1 ? "s" : ""}`);
+}
+const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
+function drawFieldLayer(i: number) {
+  const t = active; const layer = pageEls[i]?.querySelector(".fl"); if (!t || !layer) return;
+  layer.replaceChildren(); const h = t.pages[i].height_pt, z = t.zoom;
+  const place = (e: HTMLElement, f: FormField) => {
+    e.style.left = f.left * z + "px"; e.style.top = (h - f.top) * z + "px";
+    e.style.width = (f.right - f.left) * z + "px"; e.style.height = (f.top - f.bottom) * z + "px";
+  };
+  for (const f of t.fields) {
+    if (f.page !== i) continue;
+    const label = f.name || "field"; const fs = clamp((f.top - f.bottom) * z * 0.6, 9, 22) + "px";
+    if (f.read_only) {
+      const b = el("div", "f ro", f.value ?? ""); b.style.fontSize = fs; b.title = f.kind === "signature" ? "Signature field" : "This field type can't be edited yet"; place(b, f); layer.append(b);
+    } else if (f.kind === "text") {
+      const multi = (f.top - f.bottom) > 40;
+      const inp = multi ? el("textarea", "f txt") : el("input", "f txt");
+      if (!multi) (inp as HTMLInputElement).type = "text";
+      inp.value = f.value ?? ""; inp.style.fontSize = multi ? clamp(12 * z, 9, 20) + "px" : fs; inp.spellcheck = false;
+      inp.setAttribute("aria-label", label); place(inp, f);
+      inp.addEventListener("change", async () => {
+        try { await api.setFieldText(t.id, f.page, f.idx, inp.value); f.value = inp.value; t.dirty = true; renderTabs(); syncChrome(); }
+        catch (e) { toast(`Could not set field: ${e}`, true); inp.value = f.value ?? ""; }
+      });
+      if (!multi) inp.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") (inp as HTMLInputElement).blur(); });
+      layer.append(inp);
+    } else if (f.kind === "checkbox" || f.kind === "radio") {
+      const radio = f.kind === "radio"; const b = el("button", "f chk" + (radio ? " radio" : ""));
+      b.setAttribute("role", radio ? "radio" : "checkbox"); b.setAttribute("aria-checked", String(!!f.checked)); b.setAttribute("aria-label", label);
+      b.innerHTML = f.checked ? (radio ? "<i></i>" : CHECK) : ""; place(b, f);
+      b.onclick = async () => {
+        const next = radio ? true : !f.checked; if (radio && f.checked) return;
+        try { await api.setFieldChecked(t.id, f.page, f.idx, next); t.dirty = true; renderTabs(); syncChrome(); await refreshFields(t); }
+        catch (e) { toast(`Could not set field: ${e}`, true); }
+      };
+      layer.append(b);
+    }
+  }
+}
+
+/* ---------- drag to reorder pages ---------- */
+let suppressClick = false;
+function startThumbDrag(ev: PointerEvent, from: number) {
+  if (ev.button !== 0 || !active || active.pages.length < 2) return;
+  const t = active; const th = $("thumbs"); const startY = ev.clientY, startX = ev.clientX;
+  let dragging = false; let ghost: HTMLElement | null = null; let line: HTMLElement | null = null; let slot = from; let raf = 0; let lastY = ev.clientY;
+  const slotAt = (y: number) => {
+    for (let k = 0; k < thumbEls.length; k++) { const r = thumbEls[k].getBoundingClientRect(); if (y < r.top + r.height / 2) return k; }
+    return thumbEls.length;
+  };
+  const showLine = () => {
+    if (!line) { line = el("div", "drop-line"); th.append(line); }
+    const k = slot; const ref = thumbEls[Math.min(k, thumbEls.length - 1)];
+    const y = k < thumbEls.length ? ref.offsetTop - 7 : ref.offsetTop + ref.offsetHeight + 5; line.style.top = y + "px";
+  };
+  const autoscroll = () => {
+    if (!dragging) return; const r = th.getBoundingClientRect();
+    if (lastY < r.top + 40) th.scrollTop -= 10; else if (lastY > r.bottom - 40) th.scrollTop += 10;
+    slot = slotAt(lastY); showLine(); raf = requestAnimationFrame(autoscroll);
+  };
+  const move = (e: PointerEvent) => {
+    lastY = e.clientY;
+    if (!dragging) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < 6) return;
+      dragging = true; document.body.classList.add("reordering"); thumbEls[from].classList.add("dragging");
+      ghost = el("div", "thumb drag-ghost"); const gb = el("div", "tbox"); gb.style.aspectRatio = `${t.pages[from].width_pt} / ${t.pages[from].height_pt}`;
+      const src = thumbEls[from].querySelector("img");
+      if (src && src.complete && src.naturalWidth) { // copy pixels; the blob URL may already be released
+        const c = document.createElement("canvas"); c.width = src.naturalWidth; c.height = src.naturalHeight; c.style.cssText = "width:100%;height:100%;display:block";
+        c.getContext("2d")!.drawImage(src, 0, 0); gb.append(c);
+      }
+      ghost.append(gb); document.body.append(ghost);
+      raf = requestAnimationFrame(autoscroll);
+    }
+    ghost!.style.left = e.clientX + 8 + "px"; ghost!.style.top = e.clientY - 30 + "px";
+    slot = slotAt(e.clientY); showLine();
+  };
+  const end = async (e: PointerEvent) => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
+    if (!dragging) return;
+    cancelAnimationFrame(raf); ghost?.remove(); line?.remove(); document.body.classList.remove("reordering"); thumbEls[from]?.classList.remove("dragging");
+    suppressClick = true; setTimeout(() => (suppressClick = false), 0);
+    if (e.type === "pointercancel") return;
+    slot = slotAt(e.clientY); const to = slot > from ? slot - 1 : slot; if (to === from) return;
+    const order = t.pages.map((_, i) => i); order.splice(from, 1); order.splice(to, 0, from);
+    t.cur = to; await mutate((x) => api.reorder(x.id, order), true);
+  };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+}
+
 async function applyRedaction() {
   const t = active; if (!t || !t.pending.length) return;
-  if (!(await confirmBox("Permanently redact?", "Marked areas are burned into the page and the original text beneath is destroyed. Redacted pages become images (not selectable).", "Redact", true))) return;
+  if (!(await confirmBox("Permanently redact?", "Marked areas are burned into the page and the original text beneath is destroyed. Redacted pages become flat images (text not selectable, form fields on them removed).", "Redact", true))) return;
   const rects = t.pending; t.pending = [];
   await mutate((x) => api.redact(x.id, rects), true); setMode("select"); toast("Redaction applied");
 }

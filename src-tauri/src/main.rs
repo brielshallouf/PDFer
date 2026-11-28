@@ -44,6 +44,22 @@ fn stamp_signature(s: State<Session>, id: u32, page: usize, png: Vec<u8>, rect: 
     e(s.stamp(id, page, &png, rect))
 }
 #[tauri::command]
+fn list_fields(s: State<Session>, id: u32) -> R<Vec<pdfer_core::forms::FormField>> {
+    e(s.list_fields(id))
+}
+#[tauri::command]
+fn set_field_text(s: State<Session>, id: u32, page: usize, idx: usize, value: String) -> R<()> {
+    e(s.set_text(id, page, idx, &value))
+}
+#[tauri::command]
+fn set_field_checked(s: State<Session>, id: u32, page: usize, idx: usize, checked: bool) -> R<()> {
+    e(s.set_checked(id, page, idx, checked))
+}
+#[tauri::command]
+fn reorder_pages(s: State<Session>, id: u32, order: Vec<usize>) -> R<DocInfo> {
+    e(s.reorder(id, &order))
+}
+#[tauri::command]
 fn save_pdf(s: State<Session>, id: u32, path: String) -> R<()> {
     e(s.save(id, Path::new(&path)))
 }
@@ -64,7 +80,7 @@ fn main() {
         .manage(Session::new(engine))
         .invoke_handler(tauri::generate_handler![
             open_pdf, close_pdf, render_page, search, rotate_page, delete_pages, redact,
-            merge_pdf, stamp_signature, save_pdf
+            merge_pdf, stamp_signature, save_pdf, list_fields, set_field_text, set_field_checked, reorder_pages
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFer");

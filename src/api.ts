@@ -4,7 +4,16 @@ export interface Rect { left: number; bottom: number; right: number; top: number
 export interface Hit extends Rect { page: number }
 export interface PageRect extends Rect { page: number }
 
+export interface FormField extends Rect {
+  page: number; idx: number; name: string; kind: "text" | "checkbox" | "radio" | "combo" | "list" | "signature";
+  value: string | null; checked: boolean | null; read_only: boolean;
+}
+
 export interface Api {
+  listFields(id: number): Promise<FormField[]>;
+  setFieldText(id: number, page: number, idx: number, value: string): Promise<void>;
+  setFieldChecked(id: number, page: number, idx: number, checked: boolean): Promise<void>;
+  reorder(id: number, order: number[]): Promise<DocInfo>;
   pickOpen(multiple: boolean): Promise<string[]>;
   pickSave(defaultName: string): Promise<string | null>;
   open(path: string, password?: string): Promise<DocInfo>;
@@ -44,6 +53,10 @@ async function tauriApi(): Promise<Api> {
     merge: (id, path, password) => invoke("merge_pdf", { id, path, password }),
     stamp: (id, page, png, rect) => invoke("stamp_signature", { id, page, png: Array.from(png), rect }),
     save: (id, path) => invoke("save_pdf", { id, path }),
+    listFields: (id) => invoke("list_fields", { id }),
+    setFieldText: (id, page, idx, value) => invoke("set_field_text", { id, page, idx, value }),
+    setFieldChecked: (id, page, idx, checked) => invoke("set_field_checked", { id, page, idx, checked }),
+    reorder: (id, order) => invoke("reorder_pages", { id, order }),
     onDrop(cb, hover) {
       getCurrentWebview().onDragDropEvent((e) => {
         const t = e.payload.type;

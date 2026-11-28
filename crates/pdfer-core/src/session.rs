@@ -110,6 +110,32 @@ impl Session {
         })
     }
 
+    pub fn list_fields(&self, id: u32) -> Result<Vec<forms::FormField>> {
+        self.with(id, |d| Ok(forms::list_fields(d)))
+    }
+
+    pub fn set_text(&self, id: u32, page: usize, idx: usize, value: &str) -> Result<()> {
+        self.with(id, |d| forms::set_text(d, page, idx, value))
+    }
+
+    pub fn set_checked(&self, id: u32, page: usize, idx: usize, checked: bool) -> Result<()> {
+        self.with(id, |d| forms::set_checked(d, page, idx, checked))
+    }
+
+    /// New page order: `order[k]` is the old index of the page that ends up at position k.
+    /// Must be a permutation of 0..n.
+    pub fn reorder(&self, id: u32, order: &[usize]) -> Result<DocInfo> {
+        let n = self.with(id, |d| Ok(d.pages().len() as usize))?;
+        let mut seen = vec![false; n];
+        if order.len() != n || order.iter().any(|&i| i >= n || std::mem::replace(&mut seen[i], true)) {
+            return Err(PdfError::Engine("invalid page order".into()));
+        }
+        let bytes = self.with(id, |d| Ok(d.save_to_bytes()?))?;
+        let out = self.engine.open_vec(organize::reorder_bytes(&bytes, order)?, None)?;
+        self.docs.lock().map_err(|_| PdfError::Engine("lock poisoned".into()))?.insert(id, out);
+        self.info(id)
+    }
+
     pub fn save(&self, id: u32, path: &Path) -> Result<()> {
         self.with(id, |d| save_to_file(d, path))
     }

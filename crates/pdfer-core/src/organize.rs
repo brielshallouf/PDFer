@@ -63,3 +63,34 @@ pub fn rotate_page(doc: &mut PdfDocument, page: usize, degrees: u32) -> Result<(
 pub fn reorder<'a>(new_doc: &mut PdfDocument<'a>, src: &PdfDocument, order: &[usize]) -> Result<()> {
     extract_into(new_doc, src, order)
 }
+
+/// Reorder pages by rewriting the page tree of the serialized PDF. Unlike importing pages into a
+/// new document, this keeps form fields, annotations and the AcroForm dictionary intact.
+/// `order[k]` is the old index of the page placed at position k; it must be a permutation.
+pub fn reorder_bytes(bytes: &[u8], order: &[usize]) -> Result<Vec<u8>> {
+    use lopdf::{Document, Object};
+    let err = |e: &dyn std::fmt::Display| PdfError::Engine(e.to_string());
+    let mut doc = Document::load_mem(bytes).map_err(|e| err(&e))?;
+    let pages: Vec<_> = doc.get_pages().into_values().collect(); // in current page order
+    if order.len() != pages.len() {
+        return Err(PdfError::Engine("invalid page order".into()));
+    }
+    let root_pages = doc
+        .catalog().map_err(|e| err(&e))?
+        .get(b"Pages").and_then(|o| o.as_reference()).map_err(|e| err(&e))?;
+    let mut kids = Vec::with_capacity(order.len());
+    for &i in order {
+        let id = *pages.get(i).ok_or(PdfError::PageRange(i))?;
+        kids.push(Object::Reference(id));
+        // Flatten: every page hangs directly off the root Pages node.
+        doc.get_object_mut(id).and_then(|o| o.as_dict_mut()).map_err(|e| err(&e))?
+            .set("Parent", Object::Reference(root_pages));
+    }
+    let n = kids.len() as i64;
+    let node = doc.get_object_mut(root_pages).and_then(|o| o.as_dict_mut()).map_err(|e| err(&e))?;
+    node.set("Kids", Object::Array(kids));
+    node.set("Count", Object::Integer(n));
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|e| err(&e))?;
+    Ok(out)
+}

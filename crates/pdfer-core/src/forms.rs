@@ -6,6 +6,13 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct FormField {
     pub page: usize,
+    /// Index of the widget among the page's annotations; with `page` it identifies the field.
+    pub idx: usize,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+    pub read_only: bool,
     pub name: String,
     pub kind: &'static str,
     pub value: Option<String>,
@@ -15,8 +22,9 @@ pub struct FormField {
 pub fn list_fields(doc: &PdfDocument) -> Vec<FormField> {
     let mut out = Vec::new();
     for (pi, page) in doc.pages().iter().enumerate() {
-        for ann in page.annotations().iter() {
+        for (idx, ann) in page.annotations().iter().enumerate() {
             let Some(field) = ann.as_form_field() else { continue };
+            let Ok(b) = ann.bounds() else { continue };
             let name = field.name().unwrap_or_default();
             let (kind, value, checked) = match field.field_type() {
                 PdfFormFieldType::Text => ("text", field.as_text_field().and_then(|f| f.value()), None),
@@ -31,26 +39,43 @@ pub fn list_fields(doc: &PdfDocument) -> Vec<FormField> {
                 PdfFormFieldType::Signature => ("signature", None, None),
                 _ => continue,
             };
-            out.push(FormField { page: pi, name, kind, value, checked });
+            // Combo/list boxes can be read but not yet written by the PDF library wrapper.
+            let read_only = matches!(kind, "combo" | "list" | "signature");
+            out.push(FormField {
+                page: pi, idx, left: b.left().value, bottom: b.bottom().value,
+                right: b.right().value, top: b.top().value, read_only, name, kind, value, checked,
+            });
         }
     }
     out
 }
 
-/// Set a text field's value by name. Returns `Ok(false)` if no such field exists.
-pub fn set_text(doc: &mut PdfDocument, name: &str, value: &str) -> Result<bool> {
-    let mut found = false;
-    for page in doc.pages().iter() {
-        for mut ann in page.annotations().iter() {
-            let Some(field) = ann.as_form_field_mut() else { continue };
-            if field.name().as_deref() != Some(name) { continue }
-            if let Some(t) = field.as_text_field_mut() {
-                t.set_value(value)?;
-                found = true;
-            }
-        }
-    }
-    Ok(found)
+fn with_field<T>(
+    doc: &mut PdfDocument, page: usize, idx: usize,
+    f: impl FnOnce(&mut PdfFormField) -> Result<T>,
+) -> Result<T> {
+    let p = doc.pages().get(i32::try_from(page).map_err(|_| PdfError::PageRange(page))?)
+        .map_err(|_| PdfError::PageRange(page))?;
+    let mut annots = p.annotations();
+    let mut ann = annots.get(idx).map_err(|_| PdfError::Engine("no such form field".into()))?;
+    let field = ann.as_form_field_mut().ok_or_else(|| PdfError::Engine("not a form field".into()))?;
+    f(field)
+}
+
+pub fn set_text(doc: &mut PdfDocument, page: usize, idx: usize, value: &str) -> Result<()> {
+    with_field(doc, page, idx, |f| {
+        let t = f.as_text_field_mut().ok_or_else(|| PdfError::Engine("not a text field".into()))?;
+        Ok(t.set_value(value)?)
+    })
+}
+
+/// Checkbox: sets the state. Radio button: `checked == true` selects it (radios cannot be cleared directly).
+pub fn set_checked(doc: &mut PdfDocument, page: usize, idx: usize, checked: bool) -> Result<()> {
+    with_field(doc, page, idx, |f| {
+        if let Some(c) = f.as_checkbox_field_mut() { return Ok(c.set_checked(checked)?); }
+        if let Some(r) = f.as_radio_button_field_mut() { if checked { return Ok(r.set_checked()?); } return Ok(()); }
+        Err(PdfError::Engine("not a checkbox or radio button".into()))
+    })
 }
 
 /// Stamp a PNG/JPEG image (e.g. a drawn or typed signature) onto a page.
