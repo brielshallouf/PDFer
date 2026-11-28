@@ -1,0 +1,17 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  core-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get PDFium
+        shell: bash
+        run: |
+          mkdir pdfium && cd pdfium
+          curl -sSL -o p.tgz https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
+          tar xzf p.tgz
+          echo "PDFIUM_DYNAMIC_LIB_PATH=$PWD/bin" >> "$GITHUB_ENV"
+      - run: cargo test -p pdfer-core

@@ -1,0 +1,15 @@
+[package]
+name = "pdfer-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "PDF engine for PDFer: render, search, organize, fill, redact. No network, no scripting."
+
+[dependencies]
+pdfium-render = { version = "0.9.6", default-features = false, features = ["thread_safe", "image_025", "pdfium_latest"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

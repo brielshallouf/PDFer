@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/pdfer-core"]
+# src-tauri is added once the desktop shell is built on Windows (see docs/BUILDING.md)
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
