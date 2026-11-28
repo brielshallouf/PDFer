@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pdfer-core"]
-# src-tauri is added once the desktop shell is built on Windows (see docs/BUILDING.md)
+members = ["crates/pdfer-core", "src-tauri"]
 
 [profile.release]
 lto = true

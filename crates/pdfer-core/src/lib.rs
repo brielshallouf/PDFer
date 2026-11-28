@@ -52,7 +52,7 @@ pub struct SearchHit {
 }
 
 /// Axis-aligned rectangle in PDF points, origin bottom-left.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
 pub struct Rect {
     pub left: f32,
     pub bottom: f32,
@@ -73,12 +73,24 @@ impl Engine {
         Ok(Self { pdfium: Pdfium::new(bindings) })
     }
 
+    /// PDFium permits one binding per process, so the engine is a leaked singleton.
+    pub fn global(dir: &Path) -> Result<&'static Engine> {
+        static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+        if let Some(e) = ENGINE.get() { return Ok(e); }
+        let e = Self::from_library_dir(dir)?;
+        Ok(ENGINE.get_or_init(|| e))
+    }
+
     pub fn open_file(&self, path: &Path, password: Option<&str>) -> Result<PdfDocument<'_>> {
         Ok(self.pdfium.load_pdf_from_file(path, password)?)
     }
 
     pub fn open_bytes<'a>(&'a self, bytes: &'a [u8], password: Option<&str>) -> Result<PdfDocument<'a>> {
         Ok(self.pdfium.load_pdf_from_byte_slice(bytes, password)?)
+    }
+
+    pub fn open_vec(&self, bytes: Vec<u8>, password: Option<&str>) -> Result<PdfDocument<'_>> {
+        Ok(self.pdfium.load_pdf_from_byte_vec(bytes, password)?)
     }
 
     pub fn new_document(&self) -> Result<PdfDocument<'_>> {
@@ -145,3 +157,4 @@ pub fn save_to_file(doc: &PdfDocument, path: &Path) -> Result<()> {
 pub mod forms;
 pub mod organize;
 pub mod redact;
+pub mod session;

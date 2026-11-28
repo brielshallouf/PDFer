@@ -3,15 +3,28 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  core-windows:
+  test-and-build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Get PDFium
         shell: bash
         run: |
           mkdir pdfium && cd pdfium
           curl -sSL -o p.tgz https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
           tar xzf p.tgz
+          mkdir -p ../src-tauri/pdfium && cp bin/pdfium.dll ../src-tauri/pdfium/pdfium.dll
           echo "PDFIUM_DYNAMIC_LIB_PATH=$PWD/bin" >> "$GITHUB_ENV"
       - run: cargo test -p pdfer-core
+      - run: npm ci
+      - run: npm run build
+      - name: Build installer
+        run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDFer-windows-installer
+          path: target/release/bundle/nsis/*.exe

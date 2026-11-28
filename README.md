@@ -7,14 +7,19 @@ A safe, private, all-in-one PDF app for Windows: a trustworthy alternative to Ad
 **Stack:** Tauri 2 + Rust + [PDFium](https://pdfium.googlesource.com/pdfium/) (via `pdfium-render`), TypeScript UI.
 
 ## Status
-| Area | Engine (`crates/pdfer-core`) | UI |
+| Area | Engine | UI |
 |---|---|---|
-| View: render, text search | done, tested | todo |
-| Organize: merge, extract, delete, rotate, reorder | done, tested | todo |
-| Fill forms, visual signature stamp | done (needs more tests) | todo |
-| Permanent redaction (rasterizing) | done, tested | todo |
+| View: render, zoom, thumbnails, tabs, text search | done, tested | done |
+| Organize: append PDF, rotate, delete page | done, tested | done |
+| Permanent redaction (rasterizing) | done, tested | done |
+| Sign: draw/type signature, place as image | done | done |
+| Open password-protected PDFs | done | done |
+| Fill form fields | engine done | todo |
+| Drag-to-reorder pages, split/extract | engine done | todo |
 | Annotations (highlight, notes, draw) | todo | todo |
-| Password encrypt/decrypt, metadata scrub | todo | todo |
+| Password encrypt, metadata scrub | todo | todo |
 | Cryptographic (PAdES) signatures | todo | todo |
+
+The desktop shell (`src-tauri`) has not yet been compiled or run on Windows; CI will do the first build.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/BUILDING.md](docs/BUILDING.md).

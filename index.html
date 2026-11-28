@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PDFer</title>
+<link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand" title="PDFer"><span class="mark"></span></div>
+    <div id="tabs" role="tablist"></div>
+    <button class="icon-btn" id="btn-open" title="Open (Ctrl+O)" aria-label="Open"></button>
+    <button class="icon-btn" id="btn-theme" title="Toggle theme" aria-label="Toggle theme"></button>
+  </header>
+  <main id="workspace">
+    <aside id="thumbs" aria-label="Pages"></aside>
+    <section id="viewer" tabindex="0"><div id="pages"></div></section>
+    <div id="empty">
+      <div class="drop">
+        <div class="drop-icon"></div>
+        <h1>Open a PDF</h1>
+        <p>Drop a file here or press <kbd>Ctrl</kbd> <kbd>O</kbd></p>
+        <button class="primary" id="btn-open-big">Choose file</button>
+        <small>Private by design. Files never leave your computer.</small>
+      </div>
+    </div>
+    <nav id="tools" aria-label="Tools"></nav>
+    <div id="searchbar" hidden>
+      <input id="search-input" placeholder="Search in document" spellcheck="false" />
+      <span id="search-count"></span>
+      <button class="icon-btn sm" id="search-prev" aria-label="Previous"></button>
+      <button class="icon-btn sm" id="search-next" aria-label="Next"></button>
+      <button class="icon-btn sm" id="search-close" aria-label="Close"></button>
+    </div>
+    <div id="redact-bar" hidden>
+      <span id="redact-count"></span>
+      <button class="ghost" id="redact-clear">Clear</button>
+      <button class="danger" id="redact-apply">Apply redaction</button>
+    </div>
+    <div id="dock">
+      <button class="icon-btn sm" id="z-out" aria-label="Zoom out"></button>
+      <span id="z-label">100%</span>
+      <button class="icon-btn sm" id="z-in" aria-label="Zoom in"></button>
+      <i class="sep"></i>
+      <button class="icon-btn sm" id="z-fit" title="Fit width" aria-label="Fit width"></button>
+      <i class="sep"></i>
+      <span id="page-label">1 / 1</span>
+    </div>
+  </main>
+  <div id="modal-root"></div>
+  <div id="toasts"></div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
