@@ -18,7 +18,8 @@ jobs:
           curl -sSL -o p.tgz https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz
           tar xzf p.tgz
           mkdir -p ../src-tauri/pdfium && cp bin/pdfium.dll ../src-tauri/pdfium/pdfium.dll
-          echo "PDFIUM_DYNAMIC_LIB_PATH=$PWD/bin" >> "$GITHUB_ENV"
+          # Windows needs a native path (D:\...), not the Git Bash /d/... form.
+          echo "PDFIUM_DYNAMIC_LIB_PATH=$(cygpath -w "$PWD/bin")" >> "$GITHUB_ENV"
       - run: cargo test -p pdfer-core
       - run: npm ci
       - run: npm run build
